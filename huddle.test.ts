@@ -2,9 +2,10 @@
 // has a revert in revert-proofs.py (ids HD*).
 
 import { test, expect } from 'bun:test'
-import { readFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
-import { planHuddle, parseHuddleCommand, parseHuddleAnswer, runHuddleSection, runHuddleAnswer, chunkLines, unescapeMarkdown, messageLink, HUDDLE_BIN, HUDDLE_TIMEOUT_MS, HUDDLE_ANSWER_TIMEOUT_MS, HUDDLE_MAX_STDOUT, HUDDLE_ANSWER_RE, NOBODY_HERE, type HuddleDeps, type HuddleMessage } from './huddle.ts'
+import { planHuddle, parseHuddleCommand, parseHuddleAnswer, runHuddleSection, runHuddleAnswer, chunkLines, unescapeMarkdown, messageLink, HUDDLE_BIN, HUDDLE_TIMEOUT_MS, HUDDLE_ANSWER_TIMEOUT_MS, HUDDLE_MAX_STDOUT, HUDDLE_ANSWER_RE, NOBODY_HERE, HuddlePosts, huddlePostsFile, repliedTo, HUDDLE_POSTS_MAX_AGE_MS, type HuddleDeps, type HuddleMessage } from './huddle.ts'
 import { WHO_HEARS_BIN, WHO_TIMEOUT_MS, type OutputRunner } from './invite-excuse.ts'
 
 const GROUP = '-1004286764447'
@@ -15,9 +16,15 @@ const FLEET = ['Vera', 'Grady', 'Werner', 'Taiichi', 'Brody', 'Maya', 'Page']
 
 type Post = { chat_id: string; text: string; thread_id?: number; markdown: boolean }
 
+/** The id the rig's first post is sent under; each later post takes the next. */
+const FIRST_POST_ID = 9000
+
 function rig(agent: string, results: Record<string, { rc: number; stdout: string; stderr?: string }> = {}, refuseMarkdown = false) {
   const calls: Array<{ argv: string[]; timeoutMs: number; maxStdout?: number }> = []
   const posts: Post[] = []
+  // This bridge's record of its huddle posts: a file in a temp dir, never the live one.
+  const postsFile = huddlePostsFile(mkdtempSync(join(tmpdir(), 'huddle-test-')), 'MK_TestBot')
+  const huddlePosts = new HuddlePosts({ file: () => postsFile, stderr: () => {} })
   const run: OutputRunner = async (argv, timeoutMs, maxStdout) => {
     calls.push({ argv, timeoutMs, ...(maxStdout != null ? { maxStdout } : {}) })
     const r = results[argv[0] === WHO_HEARS_BIN ? 'who' : 'huddle'] ?? { rc: 0, stdout: argv[0] === WHO_HEARS_BIN ? 'Vera, Grady\n' : '*Vera*\nnone\n' }
@@ -29,10 +36,12 @@ function rig(agent: string, results: Record<string, { rc: number; stdout: string
     post: async (chat_id, text, thread_id, markdown) => {
       if (markdown && refuseMarkdown) throw new Error("can't parse entities")
       posts.push({ chat_id, text, ...(thread_id != null ? { thread_id } : {}), markdown })
+      return FIRST_POST_ID + posts.length - 1
     },
+    posted: (chat_id, message_id) => huddlePosts.note(chat_id, message_id),
     stderr: () => {},
   }
-  const planDeps = { agent, loadAccess: () => ({ allowFrom: [String(MONTY)] }) }
+  const planDeps = { agent, loadAccess: () => ({ allowFrom: [String(MONTY)] }), isHuddlePost: (chat_id: string, message_id: number) => huddlePosts.has(chat_id, message_id) }
   const msg = (text: string, over: Partial<HuddleMessage> = {}): HuddleMessage => ({ chat_id: GROUP, chat_type: 'supergroup', is_forum: true, from: { id: MONTY }, text, message_thread_id: THREAD, message_id: 3300, ...over })
   // The same composition server.ts uses: plan synchronously, then run.
   const send = async (text: string, over: Partial<HuddleMessage> = {}) => {
@@ -41,7 +50,7 @@ function rig(agent: string, results: Record<string, { rc: number; stdout: string
     if (plan.kind === 'answer') await runHuddleAnswer(deps, plan)
     return plan.kind
   }
-  return { deps, planDeps, msg, send, calls, posts }
+  return { deps, planDeps, msg, send, calls, posts, postsFile, huddlePosts }
 }
 
 test('huddle: each of the five commands from Monty makes the answerer run huddle once with the names, and every other bridge drops it', async () => {
@@ -179,7 +188,7 @@ test('huddle: the server plans it before the gate, drops a command, and lets an 
   const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   const start = src.indexOf('async function handleInbound(')
   const body = src.slice(start, src.indexOf('\n}\n', start))
-  const plan = body.indexOf('planHuddle(deps, { ...commandMessage, message_id: ctx.message?.message_id })')
+  const plan = body.indexOf('planHuddle(huddlePlanDeps, { ...commandMessage, message_id: ctx.message?.message_id, reply_to_message: ctx.message?.reply_to_message })')
   expect(plan).toBeGreaterThan(-1)
   expect(plan).toBeLessThan(body.indexOf('gate(ctx)'))
   const block = body.slice(plan, body.indexOf('gate(ctx)'))
@@ -187,4 +196,104 @@ test('huddle: the server plans it before the gate, drops a command, and lets an 
   expect(block).toContain("if (huddle.kind === 'section') void runHuddleSection(huddleDeps, huddle)\n    return\n  }")
   expect(block).toContain("  if (huddle.kind === 'answer') void runHuddleAnswer(huddleDeps, huddle)\n")
   expect(src).toContain("...(markdown ? { parse_mode: 'MarkdownV2' as const } : {}),")
+  // Every post the huddle makes is recorded as a huddle post, and the plan asks that record.
+  expect(src).toContain("  isHuddlePost: (chat_id, message_id) => huddlePosts.has(chat_id, message_id),\n")
+  expect(src).toContain("  posted: (chat_id, message_id) => huddlePosts.note(chat_id, message_id),\n")
+  expect(src).toContain("    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false }))\n    return sent.message_id\n  },\n}\n\n// Inbound context stamp")
+  expect(src).toContain("const huddlePosts = new HuddlePosts({ file: () => (botUsername ? huddlePostsFile(TEE_DIR, botUsername) : undefined) })")
+})
+
+// --- BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28, part B ---
+// `huddle answer` runs only on what can answer a huddle. Drills B1 and B2,
+// each with a revert in revert-proofs.py (ids B*).
+
+// FLEET 39 msg 4331: his numbered list, sent as a reply to a post of Maya's.
+const TO_MAYA = '1. Yes please\n2. Not the whole queue\n3. Later\n4. Ok to send now playing via ntfy'
+const MAYA_POST = { message_id: 4330, from: { username: 'MK_MayaBot' } }
+const ROOT_39 = { message_id: 39, forum_topic_created: { name: 'Maya' }, from: { username: 'MK_MayaBot' } }
+
+test("huddle B1: Monty's numbered reply to a message that is not a huddle post runs no huddle answer", async () => {
+  const v = rig('Vera')
+  // The same words standing alone would be asked about; as a reply to Maya they are hers.
+  expect(parseHuddleAnswer(TO_MAYA)).toEqual({ text: TO_MAYA })
+  expect(await v.send(TO_MAYA, { message_thread_id: 39, message_id: 4331, reply_to_message: MAYA_POST })).toBe('none')
+  expect(await v.send('4 yes', { reply_to_message: MAYA_POST })).toBe('none')
+  // A reply to his own earlier message, to a post of the answerer's that is no huddle post, and to one with no id.
+  expect(await v.send('4 yes', { reply_to_message: { message_id: 3299, from: { username: 'monty' } } })).toBe('none')
+  expect(await v.send('4 yes', { reply_to_message: { message_id: 3298, from: { username: 'MK_VeraBot' } } })).toBe('none')
+  expect(await v.send('4 yes', { reply_to_message: { from: { username: 'MK_VeraBot' } } })).toBe('none')
+  expect(v.calls).toEqual([])
+  expect(v.posts).toEqual([])
+  // No other bridge runs it either, and the message still goes on to the gate (the plan is 'none', never 'ignore').
+  for (const agent of FLEET) expect(await rig(agent).send(TO_MAYA, { reply_to_message: MAYA_POST })).toBe('none')
+})
+
+test('huddle B2: a numbered message that replies to nobody still runs huddle answer, and so does a numbered reply to a recorded huddle post', async () => {
+  const v = rig('Vera', { huddle: { rc: 0, stdout: 'Recorded: 4 yes\n' } })
+  const ran = () => v.calls.filter(c => c.argv[1] === 'answer').length
+  // Standing alone (FLEET 40 msg 3482), and in a topic, where every post carries the topic root as its reply_to.
+  expect(await v.send(TO_MAYA)).toBe('answer')
+  expect(await v.send(TO_MAYA, { message_thread_id: 39, reply_to_message: ROOT_39 })).toBe('answer')
+  expect(await v.send(TO_MAYA, { message_thread_id: 39, reply_to_message: { message_id: 39 } })).toBe('answer')
+  expect(ran()).toBe(3)
+  expect(repliedTo(v.msg('x', { message_thread_id: 39, reply_to_message: ROOT_39 }))).toBeUndefined()
+  expect(repliedTo(v.msg('x', { message_thread_id: 39, reply_to_message: MAYA_POST }))).toBe(4330)
+  // The echo of each answer is itself a huddle post: his numbered reply to one runs.
+  expect(await v.send('4 no', { reply_to_message: { message_id: FIRST_POST_ID, from: { username: 'MK_VeraBot' } } })).toBe('answer')
+  // /blockers posts a section; his numbered reply to that post is an answer.
+  const before = v.posts.length
+  expect(await v.send('/blockers vera')).toBe('section')
+  const section = FIRST_POST_ID + before
+  expect(v.posts.length).toBe(before + 1)
+  expect(v.huddlePosts.has(GROUP, section)).toBe(true)
+  expect(await v.send('4 yes Friday', { reply_to_message: { message_id: section, from: { username: 'MK_VeraBot' } } })).toBe('answer')
+  expect(ran()).toBe(5)
+  // The same id in another chat is not that post, and the id after the last is nobody's.
+  expect(v.huddlePosts.has('-1009', section)).toBe(false)
+  expect(await v.send('4 yes', { reply_to_message: { message_id: FIRST_POST_ID + v.posts.length } })).toBe('none')
+  // A failure line and the plain-text fallback are huddle posts as well.
+  const plain = rig('Vera', {}, true)
+  await plain.send('/done vera')
+  expect(plain.posts.length).toBe(1)
+  expect(plain.huddlePosts.has(GROUP, FIRST_POST_ID)).toBe(true)
+})
+
+test('huddle B2: the record of huddle posts survives a restart, forgets a post after 7 days, and is no post log', async () => {
+  const v = rig('Vera')
+  await v.send('/status vera')
+  expect(v.postsFile.endsWith('MK_TestBot.huddle-posts.ndjson')).toBe(true)
+  // tail-fleet-posts reads every *.jsonl beside it as a post log.
+  expect(v.postsFile.endsWith('.jsonl')).toBe(false)
+  const line = JSON.parse(readFileSync(v.postsFile, 'utf8').trim())
+  expect([line.chat_id, line.message_id, typeof line.ts]).toEqual([GROUP, FIRST_POST_ID, 'string'])
+  // A new bridge process reads the same file.
+  const clock = { t: Date.now() }
+  const again = new HuddlePosts({ file: () => v.postsFile, now: () => clock.t, stderr: () => {} })
+  expect(again.has(GROUP, FIRST_POST_ID)).toBe(true)
+  // Past the bound it is an ordinary message, in the same process and after the next restart.
+  clock.t += HUDDLE_POSTS_MAX_AGE_MS + 60_000
+  expect(again.has(GROUP, FIRST_POST_ID)).toBe(false)
+  again.note(GROUP, 9500)
+  const later = new HuddlePosts({ file: () => v.postsFile, now: () => clock.t, stderr: () => {} })
+  expect([later.has(GROUP, FIRST_POST_ID), later.has(GROUP, 9500)]).toEqual([false, true])
+  // That read pruned the file: the old line is gone and the new one stays.
+  expect(readFileSync(v.postsFile, 'utf8').trim().split('\n').map(l => JSON.parse(l).message_id)).toEqual([9500])
+  expect(HUDDLE_POSTS_MAX_AGE_MS).toBe(7 * 24 * 60 * 60 * 1000)
+  // Before the bridge knows its bot there is no file: remembered for the process, nothing written.
+  const early = new HuddlePosts({ file: () => undefined, stderr: () => {} })
+  early.note(GROUP, 1)
+  expect(early.has(GROUP, 1)).toBe(true)
+  // A record that cannot be read knows no huddle posts, says so once, and never throws.
+  const said: string[] = []
+  const dir = mkdtempSync(join(tmpdir(), 'huddle-test-'))
+  const broken = new HuddlePosts({ file: () => dir, stderr: l => { said.push(l) } })
+  expect(broken.has(GROUP, FIRST_POST_ID)).toBe(false)
+  broken.note(GROUP, 2)
+  expect(said.length).toBe(1)
+  // A line that is not JSON is skipped and pruned away.
+  const junk = join(dir, 'junk.ndjson')
+  writeFileSync(junk, 'not json\n' + JSON.stringify({ ts: new Date().toISOString(), chat_id: GROUP, message_id: 7 }) + '\n')
+  expect(new HuddlePosts({ file: () => junk, stderr: () => {} }).has(GROUP, 7)).toBe(true)
+  expect(readFileSync(junk, 'utf8').trim().split('\n').length).toBe(1)
+  expect(existsSync(`${junk}.tmp`)).toBe(false)
 })

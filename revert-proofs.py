@@ -33,8 +33,9 @@ edit_message link his items and issue references, in outbound.ts.
 Extended for DESIGN-bridge-hot-reloads-outbound-rules-2026-11-27 (ids HR*):
 the server re-reads outbound.ts when it changes, in outbound-loader.ts.
 Extended for BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28
-(ids MA*): a mention delivers one message and invites nobody, and his name
-for a bot is a mention. It supersedes item 4 of the presence spec, so D3, D3w, D3s, D4 and
+(ids MA* and B*): a mention delivers one message and invites nobody, his name
+for a bot is a mention, and `huddle answer` runs only on what can answer a
+huddle. It supersedes item 4 of the presence spec, so D3, D3w, D3s, D4 and
 D4b (a mention invites) are gone, and D5 proves the wake on a mention.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
@@ -467,8 +468,8 @@ REVERTS = [
      "  return reply.message_id != null && reply.message_id === message?.message_thread_id\n",
      "  return true\n",
      "thread gate: a quote-reply to the bot's own post in a topic it created is still a mention"),
-    # BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28, part A
-    # (ids MA*, drills A1-A5).
+    # BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28 (ids MA*
+    # for part A, drills A1-A5; B* for part B, drills B1-B2).
     ("MA1", "mention: no invite", "server.ts",
      "  // Logged whatever the gate decides, so a post the gate drops is still on the\n",
      "  if (commandMessage && addressedBy(loadAccess(), { from: ctx.from, chat: ctx.chat, message: ctx.message }, botUsername, ACCESS_AGENT)) await runGroupCommand(deps, { kind: 'act', verb: 'invite', chat_id: commandMessage.chat_id, thread_id: commandMessage.message_thread_id, key: String(commandMessage.message_thread_id ?? 'general') })\n  // Logged whatever the gate decides, so a post the gate drops is still on the\n",
@@ -521,6 +522,38 @@ REVERTS = [
      "message?.reply_to_message?.from?.username === botUsername) return 'reply'",
      "message?.reply_to_message?.from?.username === botUsername) return 'tag'",
      "mention A5: a post filed under the topic root is no reply to the bot; a reply to its own post is, with addressed=\"reply\""),
+    ("B1", "huddle: reply scope", "huddle.ts",
+     "  if (to !== undefined && !(typeof to === 'number' && deps.isHuddlePost(msg.chat_id, to))) return { kind: 'none' }\n",
+     "",
+     "huddle B1: Monty's numbered reply to a message that is not a huddle post runs no huddle answer"),
+    ("B2", "huddle: posts recorded", "huddle.ts",
+     "  try { deps.posted?.(chat_id, id) } catch {}\n",
+     "",
+     "huddle B2: a numbered message that replies to nobody still runs huddle answer, and so does a numbered reply to a recorded huddle post"),
+    ("B2r", "huddle: topic root", "huddle.ts",
+     "  if (repliesToTopicRoot({ message_thread_id: msg.message_thread_id, reply_to_message: reply })) return undefined\n",
+     "",
+     "huddle B2: a numbered message that replies to nobody still runs huddle answer, and so does a numbered reply to a recorded huddle post"),
+    ("B2p", "huddle: 7 day bound", "huddle.ts",
+     "    return at != null && at >= this.now() - HUDDLE_POSTS_MAX_AGE_MS\n",
+     "    return at != null\n",
+     "huddle B2: the record of huddle posts survives a restart, forgets a post after 7 days, and is no post log"),
+    ("B2f", "huddle: record kept", "huddle.ts",
+     "      appendFileSync(file, JSON.stringify({ ts: new Date(at).toISOString(), chat_id, message_id }) + '\\n', { mode: 0o600 })\n",
+     "",
+     "huddle B2: the record of huddle posts survives a restart, forgets a post after 7 days, and is no post log"),
+    ("B2n", "huddle: no post log", "huddle.ts",
+     "  return join(dir, `${bot}.huddle-posts.ndjson`)\n",
+     "  return join(dir, `${bot}.huddle-posts.jsonl`)\n",
+     "huddle B2: the record of huddle posts survives a restart, forgets a post after 7 days, and is no post log"),
+    ("B2w", "huddle: record wiring", "server.ts",
+     "  posted: (chat_id, message_id) => huddlePosts.note(chat_id, message_id),\n",
+     "",
+     "huddle: the server plans it before the gate, drops a command, and lets an answer go on to the gate"),
+    ("B2v", "huddle: reply wiring", "server.ts",
+     ", reply_to_message: ctx.message?.reply_to_message })",
+     " })",
+     "huddle: the server plans it before the gate, drops a command, and lets an answer go on to the gate"),
     # SPEC-bridge-presence-by-invite-2026-11-19, amendment A
     ("DA", "creator present", "forum-topic.ts",
      "  const present = await runGroupCommand<A>(\n    { ...deps, agent: '', botUsername: () => '', phrase: () => '', answer: async () => { throw new Error('create_forum_topic posts nothing') }, notify: () => {} },\n    { kind: 'act', verb: 'invite', chat_id, thread_id: thread, key: threadKey(thread), quiet: true },\n  )\n",
@@ -1081,8 +1114,8 @@ REVERTS = [
      "",
      "huddle: the server plans it before the gate, drops a command, and lets an answer go on to the gate"),
     ("HD7", "huddle plain fallback", "huddle.ts",
-     "        await deps.post(plan.chat_id, unescapeMarkdown(text), plan.thread_id, false)",
-     "        await deps.post(plan.chat_id, text, plan.thread_id, false)",
+     "        await postHuddle(deps, plan.chat_id, unescapeMarkdown(text), plan.thread_id, false)",
+     "        await postHuddle(deps, plan.chat_id, text, plan.thread_id, false)",
      "huddle: a huddle that fails gets one plain failure line, and a refused MarkdownV2 post is sent again as plain text"),
     ("HD8", "huddle answer sender", "huddle.ts",
      ", ...(deps.agent && deps.agent !== '<Agent>' ? ['--as', deps.agent] : [])]",

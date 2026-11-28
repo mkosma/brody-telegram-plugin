@@ -35,7 +35,7 @@ import { tapToast, type TapOutcome } from './tap-toast.ts'
 import { outboundLoader, type Outbound } from './outbound-loader.ts'
 import type { PrivateChatExemption } from './outbound.ts'
 import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, TEE_DIR } from './post-log.ts'
-import { planHuddle, runHuddleSection, runHuddleAnswer, type HuddleDeps, type HuddlePlan } from './huddle.ts'
+import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePostsFile, type HuddleDeps, type HuddlePlan, type HuddlePlanDeps } from './huddle.ts'
 import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
 import { type GroupPolicy } from './group-gate.ts'
@@ -1460,9 +1460,18 @@ function commandDeps(ctx: Context, text: string): CommandDeps<Access> {
 
 // The huddle's posts (huddle.ts). A section is MarkdownV2 from `huddle`; an
 // answer's echo is plain. Logged like every other post this bridge makes.
+// Every one is recorded as a huddle post, so his numbered reply to one is an
+// answer and his numbered reply to anything else is not.
+const huddlePosts = new HuddlePosts({ file: () => (botUsername ? huddlePostsFile(TEE_DIR, botUsername) : undefined) })
+const huddlePlanDeps: HuddlePlanDeps = {
+  agent: ACCESS_AGENT,
+  loadAccess,
+  isHuddlePost: (chat_id, message_id) => huddlePosts.has(chat_id, message_id),
+}
 const huddleDeps: HuddleDeps = {
   agent: ACCESS_AGENT,
   run: spawnOutput,
+  posted: (chat_id, message_id) => huddlePosts.note(chat_id, message_id),
   post: async (chat_id, text, thread_id, markdown) => {
     const sent = await bot.api.sendMessage(chat_id, text, {
       ...(thread_id != null ? { message_thread_id: thread_id } : {}),
@@ -1470,6 +1479,7 @@ const huddleDeps: HuddleDeps = {
       link_preview_options: { is_disabled: true },
     })
     safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false }))
+    return sent.message_id
   },
 }
 
@@ -1530,7 +1540,7 @@ async function handleInbound(
   // answered before gate() by the one bridge that answers /who, and dropped by
   // every other. His `<number> yes|no|not now|talk` runs `huddle answer` on
   // that bridge, and the message still goes on to the gate as chat.
-  const huddle: HuddlePlan = commandMessage ? planHuddle(deps, { ...commandMessage, message_id: ctx.message?.message_id }) : { kind: 'none' }
+  const huddle: HuddlePlan = commandMessage ? planHuddle(huddlePlanDeps, { ...commandMessage, message_id: ctx.message?.message_id, reply_to_message: ctx.message?.reply_to_message }) : { kind: 'none' }
   if (huddle.kind === 'section' || huddle.kind === 'ignore') {
     teeInbound(teeArgs, () => ({ action: 'drop' }))
     // Not awaited: huddle may take its whole bound, and updates are handled in turn.

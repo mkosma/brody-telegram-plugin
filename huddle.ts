@@ -28,14 +28,24 @@
  * every bridge, so a sentence that only looks like an answer is not lost.
  * From anyone else, and from a bot, the line is ordinary chat and nothing runs.
  *
+ * ONLY WHAT CAN ANSWER A HUDDLE. A numbered message that is his reply to a
+ * message that is not a huddle post runs nothing: his numbered list to Maya
+ * (FLEET 39 msg 4331, "4. Ok to send now playing via ntfy") was read as a yes
+ * on huddle item 4. A message that replies to nobody still runs, so his
+ * standalone batch of answers works, and so does a reply to a huddle post. A
+ * huddle post is any post this file makes; HuddlePosts keeps their ids for
+ * seven days. BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28,
+ * part B.
+ *
  * `--as <agent>` names this bridge's agent, because `dispatch send --from`
  * and `interrupt --by` must name the session the command runs inside.
  * `--link` is the t.me link to his message, recorded with the answer.
  */
 
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
-import { join } from 'path'
-import { threadKey } from './group-gate.ts'
+import { dirname, join } from 'path'
+import { repliesToTopicRoot, threadKey, type GateMessage } from './group-gate.ts'
 import { WHO_ANSWERER, WHO_HEARS_BIN, WHO_TIMEOUT_MS, type CommandMessage, type OutputRunner } from './invite-excuse.ts'
 
 export const HUDDLE_BIN = join(homedir(), '.local', 'bin', 'huddle')
@@ -78,7 +88,11 @@ export function parseHuddleAnswer(text: string): { text: string } | undefined {
   return HUDDLE_ANSWER_RE.test(text) ? { text } : undefined
 }
 
-export type HuddleMessage = CommandMessage & { message_id?: number }
+export type HuddleMessage = CommandMessage & {
+  message_id?: number
+  /** The update's own reply_to_message. In a forum topic every post carries the topic root here. */
+  reply_to_message?: GateMessage['reply_to_message']
+}
 
 export type HuddlePlan =
   /** Neither a huddle command nor an answer this bridge acts on: the ordinary gate decides. */
@@ -89,7 +103,24 @@ export type HuddlePlan =
   /** His answer, on the answerer's bridge. The message still goes to the gate. */
   | { kind: 'answer'; text: string; chat_id: string; thread_id?: number; link?: string }
 
-export type HuddlePlanDeps = { agent: string; loadAccess: () => { allowFrom: string[] } }
+export type HuddlePlanDeps = {
+  agent: string
+  loadAccess: () => { allowFrom: string[] }
+  /** Did this bridge post that message as a huddle post (HuddlePosts.has)? */
+  isHuddlePost: (chat_id: string, message_id: number) => boolean
+}
+
+/**
+ * The id of the message his message replies to, or undefined when it replies
+ * to nobody. A post in a forum topic carries the topic root as its
+ * reply_to_message; that is the client filing the post, not a reply.
+ */
+export function repliedTo(msg: HuddleMessage): number | 'unknown' | undefined {
+  const reply = msg.reply_to_message
+  if (!reply) return undefined
+  if (repliesToTopicRoot({ message_thread_id: msg.message_thread_id, reply_to_message: reply })) return undefined
+  return reply.message_id ?? 'unknown'
+}
 
 /** The t.me link to a message in a supergroup, or undefined for any other chat. */
 export function messageLink(chat_id: string, thread_id: number | undefined, message_id: number | undefined): string | undefined {
@@ -111,6 +142,9 @@ export function planHuddle(deps: HuddlePlanDeps, msg: HuddleMessage): HuddlePlan
   }
   const ans = parseHuddleAnswer(msg.text)
   if (!ans || !his || !answerer) return { kind: 'none' }
+  // His reply to a message that is not a huddle post answers no huddle.
+  const to = repliedTo(msg)
+  if (to !== undefined && !(typeof to === 'number' && deps.isHuddlePost(msg.chat_id, to))) return { kind: 'none' }
   const link = messageLink(msg.chat_id, msg.message_thread_id, msg.message_id)
   return { kind: 'answer', ...ans, chat_id: msg.chat_id, thread_id: msg.message_thread_id, ...(link ? { link } : {}) }
 }
@@ -118,12 +152,21 @@ export function planHuddle(deps: HuddlePlanDeps, msg: HuddleMessage): HuddlePlan
 export type HuddleDeps = {
   agent: string
   run: OutputRunner
-  /** Post into the thread. `markdown`: the text is MarkdownV2. */
-  post: (chat_id: string, text: string, thread_id: number | undefined, markdown: boolean) => Promise<void>
+  /** Post into the thread, and resolve with the sent message's id. `markdown`: the text is MarkdownV2. */
+  post: (chat_id: string, text: string, thread_id: number | undefined, markdown: boolean) => Promise<number | void>
+  /** Record a post this file made as a huddle post (HuddlePosts.note). */
+  posted?: (chat_id: string, message_id: number) => void
   stderr?: (line: string) => void
   bin?: string
   whoBin?: string
   timeoutMs?: number
+}
+
+/** Post, and record what was sent as a huddle post. Rejects as `deps.post` does; the record never does. */
+async function postHuddle(deps: HuddleDeps, chat_id: string, text: string, thread_id: number | undefined, markdown: boolean): Promise<void> {
+  const id = await deps.post(chat_id, text, thread_id, markdown)
+  if (typeof id !== 'number') return
+  try { deps.posted?.(chat_id, id) } catch {}
 }
 
 function failure(what: string, rc: number, stderr: string): string {
@@ -160,7 +203,7 @@ export async function runHuddleSection(deps: HuddleDeps, plan: Extract<HuddlePla
   const stderr = deps.stderr ?? ((l: string) => { process.stderr.write(l) })
   const say = async (text: string, markdown: boolean) => {
     try {
-      await deps.post(plan.chat_id, text, plan.thread_id, markdown)
+      await postHuddle(deps, plan.chat_id, text, plan.thread_id, markdown)
     } catch (err) {
       if (!markdown) {
         stderr(`telegram channel: /${plan.section} answer failed: ${err}\n`)
@@ -169,7 +212,7 @@ export async function runHuddleSection(deps: HuddleDeps, plan: Extract<HuddlePla
       // Telegram refused the markup: he still gets the words.
       stderr(`telegram channel: /${plan.section} MarkdownV2 refused, sent plain: ${err}\n`)
       try {
-        await deps.post(plan.chat_id, unescapeMarkdown(text), plan.thread_id, false)
+        await postHuddle(deps, plan.chat_id, unescapeMarkdown(text), plan.thread_id, false)
       } catch (err2) {
         stderr(`telegram channel: /${plan.section} answer failed: ${err2}\n`)
       }
@@ -214,9 +257,108 @@ export async function runHuddleAnswer(deps: HuddleDeps, plan: Extract<HuddlePlan
   if (result === 'failed') stderr(`telegram channel: huddle answer failed: rc=${r.rc} ${r.stderr}\n`)
   const text = line.length > 0 ? line.slice(0, TELEGRAM_TEXT_MAX) : failure('huddle answer', r.rc, r.rc === 0 ? 'no output' : r.stderr)
   try {
-    await deps.post(plan.chat_id, text, plan.thread_id, false)
+    await postHuddle(deps, plan.chat_id, text, plan.thread_id, false)
   } catch (err) {
     stderr(`telegram channel: huddle answer echo failed: ${err}\n`)
   }
   return result
+}
+
+/** A huddle post is remembered this long. A reply to an older one is a reply to an ordinary message. */
+export const HUDDLE_POSTS_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * The record of one bot's huddle posts, beside its post log. Not `.jsonl`:
+ * `tail-fleet-posts` reads every `*.jsonl` there as a post log.
+ */
+export function huddlePostsFile(dir: string, bot: string): string {
+  return join(dir, `${bot}.huddle-posts.ndjson`)
+}
+
+export type HuddlePostsOpts = {
+  /** undefined until the bridge knows its bot username: nothing is read or written before then. */
+  file: () => string | undefined
+  now?: () => number
+  stderr?: (line: string) => void
+}
+
+/**
+ * The ids of the huddle posts this bridge made: one JSON line appended per
+ * post, read once, and rewritten without the lines past seven days when any
+ * are found on that read. Only the answerer's bridge posts a huddle post, so
+ * the file has one writer.
+ *
+ * IT FAILS TOWARD RUNNING NOTHING. A record that cannot be read or written
+ * knows no huddle posts, so his numbered reply to one is ordinary chat until
+ * the next post is recorded; a standalone answer is never affected. Said once
+ * on stderr.
+ */
+export class HuddlePosts {
+  private at = new Map<string, number>()
+  private loadedFrom: string | undefined
+  private complained = false
+  constructor(private opts: HuddlePostsOpts) {}
+
+  private now(): number { return (this.opts.now ?? Date.now)() }
+
+  private complain(what: string, err: unknown): void {
+    if (this.complained) return
+    this.complained = true
+    ;(this.opts.stderr ?? ((l: string) => { process.stderr.write(l) }))(`telegram channel: huddle post record ${what}, so a numbered reply to a huddle post may run nothing: ${err}\n`)
+  }
+
+  /** Read the file once per file name; prune it when it holds a line past the age bound. */
+  private load(): string | undefined {
+    const file = this.opts.file()
+    if (!file || file === this.loadedFrom) return file
+    this.loadedFrom = file
+    let text = ''
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.complain('unreadable', e)
+      return file
+    }
+    const oldest = this.now() - HUDDLE_POSTS_MAX_AGE_MS
+    const kept: string[] = []
+    let dropped = 0
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      let r: { ts?: unknown; chat_id?: unknown; message_id?: unknown }
+      try { r = JSON.parse(line) } catch { dropped++; continue }
+      const at = Date.parse(String(r.ts))
+      if (!(at >= oldest) || typeof r.message_id !== 'number' || r.chat_id == null) { dropped++; continue }
+      const key = `${r.chat_id}/${r.message_id}`
+      if (!this.at.has(key)) this.at.set(key, at)
+      kept.push(line)
+    }
+    if (dropped > 0) {
+      try {
+        writeFileSync(`${file}.tmp`, kept.map(l => l + '\n').join(''), { mode: 0o600 })
+        renameSync(`${file}.tmp`, file)
+      } catch (e) {
+        this.complain('not pruned', e)
+      }
+    }
+    return file
+  }
+
+  note(chat_id: string, message_id: number): void {
+    const file = this.load()
+    const at = this.now()
+    this.at.set(`${chat_id}/${message_id}`, at)
+    if (!file) return
+    try {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      appendFileSync(file, JSON.stringify({ ts: new Date(at).toISOString(), chat_id, message_id }) + '\n', { mode: 0o600 })
+    } catch (e) {
+      this.complain('not written', e)
+    }
+  }
+
+  has(chat_id: string, message_id: number): boolean {
+    this.load()
+    const at = this.at.get(`${chat_id}/${message_id}`)
+    return at != null && at >= this.now() - HUDDLE_POSTS_MAX_AGE_MS
+  }
 }
