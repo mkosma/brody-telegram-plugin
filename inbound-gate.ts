@@ -10,7 +10,7 @@
  * pairings, issuing a pairing code) stay in server.ts.
  */
 
-import { groupDecision, requireMentionFor, type GateMessage, type GroupPolicy } from './group-gate.ts'
+import { groupDecision, mentionReason, requireMentionFor, type GateMessage, type GroupPolicy, type MentionReason } from './group-gate.ts'
 
 /** The update kinds the bridge polls for. Passed to getUpdates by bot.start() and by the wake check. */
 export const ALLOWED_UPDATES = [
@@ -48,7 +48,7 @@ export function fromMonty(allowFrom: string[], from: { id: number; is_bot?: bool
 export function inboundDecision(
   access: GateAccess,
   p: {
-    from?: { id: number }
+    from?: { id: number; is_bot?: boolean }
     chat?: { id: number | string; type?: string; is_forum?: boolean }
     message?: GateMessage
   },
@@ -71,12 +71,37 @@ export function inboundDecision(
   if (chatType === 'group' || chatType === 'supergroup') {
     // requireMention can be set per thread (groups[id].threads[thread_id]),
     // and in a forum the thread entry alone decides; see group-gate.ts.
-    // access.json is re-read on every message.
+    // access.json is re-read on every message. Monty's own word for the bot
+    // (its agent name) is a mention; nobody else's is.
     const policy = access.groups[String(p.chat!.id)]
-    return groupDecision(policy, senderId, p.message, botUsername, access.mentionPatterns, agent, p.chat!.is_forum === true)
+    return groupDecision(policy, senderId, p.message, botUsername, access.mentionPatterns, agent, p.chat!.is_forum === true, fromMonty(access.allowFrom, from))
   }
 
   return 'drop'
+}
+
+/**
+ * Why a group message the gate delivers was delivered, when the only reason
+ * is a mention: the `addressed` attribute of its channel event. undefined for
+ * a DM, for a post where the bot hears everything (it needed no mention), and
+ * for a message that is no mention. It reads the mention as the gate does, by
+ * the same code, and writes nothing: a mention changes no presence.
+ */
+export function addressedBy(
+  access: Pick<GateAccess, 'allowFrom' | 'groups' | 'mentionPatterns'>,
+  p: {
+    from?: { id: number; is_bot?: boolean }
+    chat?: { id: number | string; type?: string; is_forum?: boolean }
+    message?: GateMessage
+  },
+  botUsername: string,
+  agent: string,
+): MentionReason | undefined {
+  if (p.chat?.type !== 'group' && p.chat?.type !== 'supergroup') return undefined
+  const policy = access.groups[String(p.chat.id)]
+  if (!policy) return undefined
+  if (!requireMentionFor(policy, p.message?.message_thread_id, p.chat.is_forum === true)) return undefined
+  return mentionReason(p.message, botUsername, access.mentionPatterns, agent, fromMonty(access.allowFrom, p.from))
 }
 
 /** `@everyone` as a whole word, in any case: `hi @Everyone,` is one; `x@everyone.com` and `@everyone2` are not. */
@@ -87,8 +112,8 @@ export const EVERYONE_RE = /(^|[^\w@])@everyone(?![\w])/i
  * Monty's `@everyone` in a topic this bot is present in? Then it is a tag to
  * this bot, and the bridge delivers it with tagged="everyone". Present is the
  * gate's own test. In an absent topic `@everyone` is nothing: it is no
- * mention (group-gate.ts never reads it) and so no invite. From anyone but
- * Monty it is plain text.
+ * mention (group-gate.ts never reads it), so it is not delivered. From anyone
+ * but Monty it is plain text.
  */
 export function everyoneTagged(
   access: Pick<GateAccess, 'allowFrom' | 'groups'>,

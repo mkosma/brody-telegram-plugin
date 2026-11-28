@@ -36,10 +36,10 @@ import { outboundLoader, type Outbound } from './outbound-loader.ts'
 import type { PrivateChatExemption } from './outbound.ts'
 import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, TEE_DIR } from './post-log.ts'
 import { planHuddle, runHuddleSection, runHuddleAnswer, type HuddleDeps, type HuddlePlan } from './huddle.ts'
-import { planGroupCommand, planMentionInvite, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
+import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
 import { type GroupPolicy } from './group-gate.ts'
-import { everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
+import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
 import { relayTags, RelayLimiter, spawnRunner, readRoster, type RelayRequest } from './tag-relay.ts'
 import {
   parseAlertTap, serveAlertTap, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog,
@@ -483,7 +483,9 @@ const mcp = new Server(
       '',
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
       '',
-      'In a group, Monty can open a topic to you with /invite and close it with /excuse. The bridge applies it and answers him in the topic itself; you are told as a <channel ... command="invite"|"excuse" thread_key="..."> event, where thread_key is the topic\'s message_thread_id or "general". Do not answer it again. On an invite, read the topic with `tail-fleet-posts --thread <id> --since 24h` before you answer; you were not following it. A mention from Monty in a topic you are not present in invites you the same way: the invite event comes first, then the message that mentioned you as its own event, and that one is yours to answer.',
+      'In a group, Monty can open a topic to you with /invite and close it with /excuse. The bridge applies it and answers him in the topic itself; you are told as a <channel ... command="invite"|"excuse" thread_key="..."> event, where thread_key is the topic\'s message_thread_id or "general". Do not answer it again. On an invite, read the topic with `tail-fleet-posts --thread <id> --since 24h` before you answer; you were not following it.',
+      '',
+      'A mention never invites you. A message that reaches you only because it mentions you, in a topic you are not present in, carries addressed="tag" (your @name or @username), addressed="name" (Monty wrote your name as a plain word) or addressed="reply" (a reply to one of your messages). There is no invite event. That one message is yours to answer and it does not make you present: the next post there reaches you only if it mentions you too. Read the topic with `tail-fleet-posts --thread <id> --since 24h` first; you were not following it. With addressed="name", decide whether Monty was speaking to you or only about you, and answer only if to you.',
       '',
       'In a topic you are present in, another fleet bot\'s post arrives as <channel source="telegram" ... user="<its bot username>" via="post-log">. The bridge read it from the fleet post log, because Telegram does not hand one bot another bot\'s post. It is a peer agent speaking in the topic, not Monty. React 👀 as to any post; reply only when it asks something of you or you have something the topic needs. At most 6 of one peer\'s posts in one topic reach you in an hour; a post of Monty\'s in that topic resets the count.',
       '',
@@ -686,7 +688,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Feature 1: forum topic management
     {
       name: 'create_forum_topic',
-      description: 'Create a new topic in a Telegram forum/supergroup chat. Requires the chat to have topics enabled (BotFather: /setbottopics). Returns the new topic\'s message_thread_id for use in reply\'s message_thread_id parameter. This bot is present in the topic it creates (it hears every post there); every other bot joins by /invite or by a mention from Monty.',
+      description: 'Create a new topic in a Telegram forum/supergroup chat. Requires the chat to have topics enabled (BotFather: /setbottopics). Returns the new topic\'s message_thread_id for use in reply\'s message_thread_id parameter. This bot is present in the topic it creates (it hears every post there); every other bot joins by /invite.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1537,12 +1539,9 @@ async function handleInbound(
   }
   if (huddle.kind === 'answer') void runHuddleAnswer(huddleDeps, huddle)
 
-  // A mention from Monty in a forum topic this bot is absent from is an
-  // /invite (invite-excuse.ts): the same plan, applied by the same code, and
-  // then the message goes through gate() and is delivered like any other.
-  const mention = commandMessage ? planMentionInvite(deps, { ...commandMessage, message: ctx.message }) : undefined
-  if (mention) await runGroupCommand(deps, mention)
-
+  // A mention changes no presence: nothing between the plans above and the
+  // gate writes access.json. The gate delivers the mentioning message, and
+  // the event below says why (addressed).
   // Logged whatever the gate decides, so a post the gate drops is still on the
   // record (delivered:false). Groups only; teeInbound skips a DM.
   const result = teeInbound(teeArgs, () => gate(ctx))
@@ -1596,6 +1595,9 @@ async function handleInbound(
 
   // Monty's @everyone in a topic this bot is present in is a tag to it.
   const everyone = everyoneTagged(access, { from, chat: ctx.chat, message: ctx.message })
+  // Delivered only because it mentions this bot: a tag, his name for it, or
+  // a reply to one of its messages (inbound-gate.ts).
+  const addressed = addressedBy(access, { from, chat: ctx.chat, message: ctx.message }, botUsername, ACCESS_AGENT)
 
   const posted = montyPosted(montyDeps, { chat_id, chat_type: ctx.chat!.type, thread_id: threadId, from, text: ctx.message?.text })
 
@@ -1645,6 +1647,7 @@ async function handleInbound(
         ...replyContext(ctx.message),
         ...(posted === 'halt' ? { command: 'halt' } : {}),
         ...(everyone ? { tagged: 'everyone' } : {}),
+        ...(addressed ? { addressed } : {}),
         ...(imagePath ? { image_path: imagePath } : {}),
         ...(attachment ? {
           attachment_kind: attachment.kind,

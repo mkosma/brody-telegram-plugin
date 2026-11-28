@@ -17,6 +17,16 @@
  * no entry, or with `requireMention:true`, is absent and hears only a
  * mention, whatever the group's own setting says. A group that is not a forum
  * has no topics to be invited to, and decides as before.
+ *
+ * BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28, part A
+ * (Monty's yes, FLEET 39 msg 4351): a mention delivers the one message that
+ * carries it and changes no presence. There are three kinds, and
+ * mentionReason says which: a "tag" (the bot's @username, `@<name>`, or a
+ * mentionPatterns match), a "reply" to one of the bot's own messages, and a
+ * "name": Monty's own word for the bot, its agent name as a whole word,
+ * capitalized as it is written. "Werner what do you think?" is one; "this
+ * page is wrong" is not one for Page. Only the caller knows who is speaking,
+ * so the name counts only where it says so (`byName`).
  */
 
 export type ThreadPolicy = { requireMention?: boolean }
@@ -80,37 +90,72 @@ export function repliesToTopicRoot(message: GateMessage | undefined): boolean {
   return reply.message_id != null && reply.message_id === message?.message_thread_id
 }
 
-export function isMentioned(
+/**
+ * His name for this bridge's agent, as a whole word and in the name's own
+ * case: `Werner what do you think?`, `ask Page.` and `Werner's point` match
+ * for Werner and Page; `page`, `this page`, `Pages` and `x@Page.com` do not.
+ * `@Werner` is a tag, not this. No pattern for an unverified name, nor for
+ * one that does not open with a capital: a name written all in lower case
+ * would be an ordinary word.
+ */
+export function bareNamePattern(agent: string | undefined): RegExp | undefined {
+  if (!agent || !/^[A-Z][A-Za-z0-9]*$/.test(agent)) return undefined
+  return new RegExp(`(^|[^\\w@])${agent}(?![\\w])`)
+}
+
+/** Why a message is a mention of this bot: the `addressed` an agent is told. */
+export type MentionReason = 'tag' | 'name' | 'reply'
+
+/**
+ * Which kind of mention this message is, or undefined when it is none. A tag
+ * outranks a reply, and a reply outranks a name. `byName`: the sender is one
+ * whose bare word for the bot counts (Monty, never a bot).
+ */
+export function mentionReason(
   message: GateMessage | undefined,
   botUsername: string,
   extraPatterns?: string[],
   agent?: string,
-): boolean {
+  byName = false,
+): MentionReason | undefined {
   const entities = message?.entities ?? message?.caption_entities ?? []
   const text = message?.text ?? message?.caption ?? ''
   for (const e of entities) {
     if (e.type === 'mention') {
       const mentioned = text.slice(e.offset, e.offset + e.length)
-      if (mentioned.toLowerCase() === `@${botUsername}`.toLowerCase()) return true
+      if (mentioned.toLowerCase() === `@${botUsername}`.toLowerCase()) return 'tag'
     }
     if (e.type === 'text_mention' && e.user?.is_bot && e.user.username === botUsername) {
-      return true
+      return 'tag'
     }
   }
 
-  // Reply to one of our messages counts as an implicit mention.
-  if (!repliesToTopicRoot(message) && message?.reply_to_message?.from?.username === botUsername) return true
-
-  if (nameMentionPattern(agent)?.test(text)) return true
+  if (nameMentionPattern(agent)?.test(text)) return 'tag'
 
   for (const pat of extraPatterns ?? []) {
     try {
-      if (new RegExp(pat, 'i').test(text)) return true
+      if (new RegExp(pat, 'i').test(text)) return 'tag'
     } catch {
       // Invalid user-supplied regex: skip it.
     }
   }
-  return false
+
+  // Reply to one of our messages counts as an implicit mention.
+  if (!repliesToTopicRoot(message) && message?.reply_to_message?.from?.username === botUsername) return 'reply'
+
+  if (byName && bareNamePattern(agent)?.test(text)) return 'name'
+
+  return undefined
+}
+
+export function isMentioned(
+  message: GateMessage | undefined,
+  botUsername: string,
+  extraPatterns?: string[],
+  agent?: string,
+  byName = false,
+): boolean {
+  return mentionReason(message, botUsername, extraPatterns, agent, byName) !== undefined
 }
 
 export function groupDecision(
@@ -121,11 +166,12 @@ export function groupDecision(
   mentionPatterns?: string[],
   agent?: string,
   isForum = false,
+  byName = false,
 ): 'deliver' | 'drop' {
   if (!policy) return 'drop'
   const groupAllowFrom = policy.allowFrom ?? []
   if (groupAllowFrom.length > 0 && !groupAllowFrom.includes(senderId)) return 'drop'
   const requireMention = requireMentionFor(policy, message?.message_thread_id, isForum)
-  if (requireMention && !isMentioned(message, botUsername, mentionPatterns, agent)) return 'drop'
+  if (requireMention && !isMentioned(message, botUsername, mentionPatterns, agent, byName)) return 'drop'
   return 'deliver'
 }

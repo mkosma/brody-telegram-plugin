@@ -16,7 +16,7 @@
  * /invite runs, writes this bot's own thread entry `requireMention:false`.
  * It posts no arrival phrase and sends the session no invite event, since
  * the tool result already tells the agent. No other bot's access is touched;
- * the others join by /invite or by Monty's mention.
+ * the others join by /invite.
  */
 
 import { threadKey } from './group-gate.ts'

@@ -438,22 +438,33 @@ const OPEN_GROUP: GateAccess = {
   groups: { [String(GROUP_ID)]: { requireMention: false, allowFrom: [], threads: { '40': { requireMention: false }, '333': { requireMention: true } } } },
 }
 
-test('presence D5: a Monty mention in an absent topic is a wake, as the invite it stands for; chatter there is not', () => {
+// BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28, part A: a
+// mention wakes the agent for that one message and stands for no invite.
+test('presence D5: a mention in an absent topic is a wake for that one message and invites nobody; chatter there is not', () => {
   const e = env(OPEN_GROUP)
   // Group level false, topic 77 never entered: un-mentioned chatter no longer wakes.
   expect(classifyUpdate(grp('morning', 77), e)).toMatchObject({ action: 'drop', why: 'gate' })
   expect(classifyUpdate(grp('morning'), e)).toMatchObject({ action: 'drop', why: 'gate' })
-  // His mention there wakes the agent, and is acknowledged in its thread.
+  // His tag there wakes the agent, and is acknowledged in its thread.
   const u = grp('@testy are you there?', 77)
-  expect(classifyUpdate(u, e)).toEqual({ action: 'deliver', why: 'mention-invite', ack: { chat_id: String(GROUP_ID), thread_id: 77 } })
-  expect(classifyUpdate(grp('@testy come back', 333), e)).toMatchObject({ action: 'deliver', why: 'mention-invite' })
+  expect(classifyUpdate(u, e)).toEqual({ action: 'deliver', why: 'mention-tag', ack: { chat_id: String(GROUP_ID), thread_id: 77 } })
+  expect(classifyUpdate(grp('@testy come back', 333), e)).toMatchObject({ action: 'deliver', why: 'mention-tag' })
+  // His name for the bot, as a plain word, is a mention; a peer's or a stranger's is not, and neither is the word in lower case.
+  expect(classifyUpdate(grp('Testy what do you think?', 77), e)).toEqual({ action: 'deliver', why: 'mention-name', ack: { chat_id: String(GROUP_ID), thread_id: 77 } })
+  expect(classifyUpdate(grp('Testy what do you think?', 77, STRANGER), e)).toMatchObject({ action: 'drop', why: 'gate' })
+  expect(classifyUpdate(grp('Testy what do you think?', 77, { ...MONTY, is_bot: true }), e)).toMatchObject({ action: 'drop', why: 'gate' })
+  expect(classifyUpdate(grp('that was testy of him', 77), e)).toMatchObject({ action: 'drop', why: 'gate' })
+  // His reply to one of the bot's posts; a post filed under the topic root is no reply.
+  const own = { date: 0, chat: { id: GROUP_ID, type: 'supergroup' }, from: { id: 42, is_bot: true, first_name: AGENT, username: BOT } }
+  expect(classifyUpdate(grp('yes', 77, MONTY, { reply_to_message: { message_id: 1204, ...own } }), e)).toMatchObject({ action: 'deliver', why: 'mention-reply' })
+  expect(classifyUpdate(grp('yes', 77, MONTY, { reply_to_message: { message_id: 77, ...own } }), e)).toMatchObject({ action: 'drop', why: 'gate' })
   // In a topic it is present in, a mention is an ordinary delivery.
   expect(classifyUpdate(grp('@testy', 40), e)).toMatchObject({ action: 'deliver', why: 'group' })
-  // A stranger's mention still wakes, as before, but stands for no invite.
-  expect(classifyUpdate(grp('@testy', 77, STRANGER), e)).toMatchObject({ action: 'deliver', why: 'group' })
-  // A static bridge applies no invite.
-  expect(classifyUpdate(u, env(OPEN_GROUP, true))).toMatchObject({ action: 'deliver', why: 'group' })
-  // The peek changes nothing: the invite is the woken bridge's to apply.
+  expect(classifyUpdate(grp('Testy?', 40), e)).toMatchObject({ action: 'deliver', why: 'group' })
+  // A stranger's tag still wakes, as before; a static bridge decides the same.
+  expect(classifyUpdate(grp('@testy', 77, STRANGER), e)).toMatchObject({ action: 'deliver', why: 'mention-tag' })
+  expect(classifyUpdate(u, env(OPEN_GROUP, true))).toMatchObject({ action: 'deliver', why: 'mention-tag' })
+  // The peek changes nothing, and there is no invite for the woken bridge to apply.
   expect(e.access).toEqual(OPEN_GROUP)
 })
 
@@ -464,7 +475,7 @@ test('presence D5: end to end, chatter in an absent topic is confirmed and the m
   const s = startStub([chatter, mention])
   const r = await runWake(f.home, s.url)
   expect(r.rc).toBe(EXIT.DELIVER)
-  expect(r.out).toContain(`deliverable update ${mention.update_id} (mention-invite), ack sent; 1 dropped and confirmed`)
+  expect(r.out).toContain(`deliverable update ${mention.update_id} (mention-tag), ack sent; 1 dropped and confirmed`)
   expect(s.pending.map(u => u.update_id)).toEqual([mention.update_id])
   expect(sends(s).map(c => [c.body.text, c.body.message_thread_id])).toEqual([[ACK_TEXT, 77]])
   expect(lines(f.teeFile).filter(l => l.dir === 'in').map(l => [l.text, l.delivered])).toEqual([['morning', false]])

@@ -509,7 +509,7 @@ test("name mention: gate() passes the bridge's agent name to groupDecision", () 
   const body = src.slice(start, src.indexOf('\n}\n', start))
   expect(body).toContain('inboundDecision(access, ctx, botUsername, ACCESS_AGENT)')
   const shared = readFileSync(join(import.meta.dir, 'inbound-gate.ts'), 'utf8')
-  expect(shared).toMatch(/groupDecision\([^)]*access\.mentionPatterns, agent, p\.chat!\.is_forum === true\)/)
+  expect(shared).toMatch(/groupDecision\([^)]*access\.mentionPatterns, agent, p\.chat!\.is_forum === true, fromMonty\(access\.allowFrom, from\)\)/)
 })
 
 // Item 1, relay half. Acceptance 2.
@@ -1120,13 +1120,16 @@ test('all: the server runs who-hears through spawnOutput without awaiting it, an
 })
 
 // --- SPEC-bridge-presence-by-invite-2026-11-19 -----------------------------------
-// A bot is present in a forum topic only by /invite, and Monty's mention in a
-// topic it is absent from invites it. Drills D1-D4 and D6; D5 is in
-// wake-check.test.ts. Nothing here reaches Telegram or a session: the gate
-// and the plans are pure, and the rig's answer and notify are arrays.
+// A bot is present in a forum topic only by /invite. Drills D1, D2 and D6.
+// Its item 4 (a mention invites) is superseded by
+// BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28, part A:
+// a mention delivers one message and invites nobody. Drills A1-A5 below; the
+// wake check's half is in wake-check.test.ts. Nothing here reaches Telegram
+// or a session: the gate is pure, and each rig's access.json is a file in a
+// temp dir.
 
-import { planMentionInvite, type MentionMessage } from './invite-excuse.ts'
-import { inboundDecision, type GateAccess } from './inbound-gate.ts'
+import { addressedBy, inboundDecision, type GateAccess } from './inbound-gate.ts'
+import { mentionReason, bareNamePattern, type GateMessage } from './group-gate.ts'
 import { spawnSync } from 'child_process'
 
 const FORUM = { id: Number(GROUP), type: 'supergroup', is_forum: true }
@@ -1162,136 +1165,171 @@ test('presence D2: an invited forum topic delivers an un-mentioned post, whateve
   expect(forumGate(strict, 'morning all', undefined)).toBe('deliver')
 })
 
-/** handleInbound's order for a message that is no command: the mention plan, its run, then the gate. */
-function mentionRig(opts: { access?: CommandAccess; isStatic?: boolean } = {}) {
-  const g = commandRig({ access: opts.access ?? presence(), isStatic: opts.isStatic })
-  const log: string[] = []
-  const { answer, notify } = g.deps
-  g.deps.answer = async (c, t, th) => { log.push(`answer:${t}`); await answer(c, t, th) }
-  g.deps.notify = (v, k) => { log.push(`event:${v}:${k}`); notify(v, k) }
-  const post = async (m: Partial<MentionMessage> & { text: string }, thread: number | null = 77, from: CommandMessage['from'] = { id: MONTY }) => {
-    const message = { text: m.text, ...(thread != null ? { message_thread_id: thread } : {}), ...(m.message ?? {}) }
-    const msg: MentionMessage = { chat_id: GROUP, chat_type: 'supergroup', is_forum: true, from, text: m.text, ...(thread != null ? { message_thread_id: thread } : {}), ...m, message }
-    expect(planGroupCommand(g.deps, msg).kind).toBe('none')
-    const plan = planMentionInvite(g.deps, msg)
-    if (plan) await runGroupCommand(g.deps, plan)
-    const chat = msg.is_forum ? FORUM : { id: Number(GROUP), type: 'supergroup' }
-    const decision = inboundDecision({ dmPolicy: 'allowlist', ...g.access() } as GateAccess, { from: from && { id: from.id }, chat: chat as any, message }, 'MK_GradyBot', 'Grady')
-    log.push(`gate:${decision}`)
-    return { plan, decision }
+/**
+ * handleInbound's order for a message that is no command: the command plan,
+ * then the gate, then why it was delivered. access.json is a real file, so a
+ * drill can show it byte-identical afterwards.
+ */
+function mentionRig(opts: { agent?: string; access?: CommandAccess & { mentionPatterns?: string[] }; isStatic?: boolean } = {}) {
+  const agent = opts.agent ?? 'Grady'
+  const bot = `MK_${agent}Bot`
+  const file = join(mkdtempSync(join(tmpdir(), 'mention-test-')), 'access.json')
+  fsWrite(file, JSON.stringify(opts.access ?? presence(), null, 2) + '\n')
+  const g = commandRig({ agent, bot, isStatic: opts.isStatic })
+  const access = () => JSON.parse(readFileSync(file, 'utf8')) as CommandAccess & { mentionPatterns?: string[] }
+  g.deps.loadAccess = access
+  g.deps.saveAccess = a => { g.saves.push(structuredClone(a)); fsWrite(file, JSON.stringify(a, null, 2) + '\n') }
+  const bytes = () => readFileSync(file, 'utf8')
+  const post = (m: { text: string; message?: Partial<GateMessage>; is_forum?: boolean }, thread: number | null = 77, from: CommandMessage['from'] = { id: MONTY }) => {
+    const message: GateMessage = { text: m.text, ...(thread != null ? { message_thread_id: thread } : {}), ...(m.message ?? {}) }
+    const forum = m.is_forum ?? true
+    expect(planGroupCommand(g.deps, { chat_id: GROUP, chat_type: 'supergroup', is_forum: forum, from, text: m.text, ...(thread != null ? { message_thread_id: thread } : {}) }).kind).toBe('none')
+    const p = { from, chat: (forum ? FORUM : { id: Number(GROUP), type: 'supergroup' }) as any, message }
+    const gateAccess = { dmPolicy: 'allowlist', ...access() } as GateAccess
+    const decision = inboundDecision(gateAccess, p, bot, agent)
+    const addressed = decision === 'deliver' ? addressedBy(gateAccess, p, bot, agent) : undefined
+    return { decision, ...(addressed ? { addressed } : {}) }
   }
-  return { ...g, log, post }
+  return { ...g, agent, access, bytes, post }
 }
 
-test("presence D3: Monty's @mention in an absent topic writes the thread entry, emits the invite event, and delivers the message", async () => {
-  const g = mentionRig()
-  const before = g.access()
-  const r = await g.post({ text: '@grady what do you make of this?' })
-  expect(r.plan).toEqual({ kind: 'act', verb: 'invite', chat_id: GROUP, thread_id: 77, key: '77' })
-  expect(g.access().groups[GROUP].threads?.['77']).toEqual({ requireMention: false })
-  expect(g.saves.length).toBe(1)
-  // The other entries, and the group level, are untouched.
-  expect({ ...g.access().groups[GROUP].threads, '77': undefined }).toEqual({ ...before.groups[GROUP].threads, '77': undefined })
-  expect(g.access().groups[GROUP].requireMention).toBe(false)
-  // The arrival phrase, the invite event, and then the message itself.
-  expect(g.log).toEqual(['answer:ARRIVE', 'event:invite:77', 'gate:deliver'])
-  expect(g.answers).toEqual([{ chat_id: GROUP, text: 'ARRIVE', thread_id: 77 }])
-  // He is present now: the next post needs no mention, and invites nothing again.
-  const next = await g.post({ text: 'and another thing' })
-  expect(next).toEqual({ plan: undefined, decision: 'deliver' })
-  expect(g.saves.length).toBe(1)
+const ROSTER7 = ['Vera', 'Grady', 'Werner', 'Taiichi', 'Brody', 'Maya', 'Page']
+/** One bridge per agent, each with its own access.json; who a post is delivered to, and why. */
+function mentionFleet() {
+  const rigs = ROSTER7.map(agent => mentionRig({ agent }))
+  const before = rigs.map(r => r.bytes())
+  const post = (text: string, thread: number | null = 39, from: CommandMessage['from'] = { id: MONTY }) =>
+    Object.fromEntries(rigs.map(r => [r.agent, r.post({ text }, thread, from)]).filter(([, v]) => (v as { decision: string }).decision === 'deliver').map(([k, v]) => [k, (v as { addressed?: string }).addressed ?? 'present']))
+  const untouched = () => {
+    expect(rigs.map(r => r.bytes())).toEqual(before)
+    expect(rigs.flatMap(r => [...r.saves, ...r.answers, ...r.events])).toEqual([])
+  }
+  return { rigs, post, untouched }
+}
 
-  // Every kind of mention invites: the bot username, a reply to the bot, a pattern.
-  const byEntity = mentionRig()
-  await byEntity.post({ text: 'hi @MK_GradyBot', message: { entities: [{ type: 'mention', offset: 3, length: 12 }] } })
-  expect(byEntity.log).toEqual(['answer:ARRIVE', 'event:invite:77', 'gate:deliver'])
-  const byReply = mentionRig()
-  await byReply.post({ text: 'yes', message: { reply_to_message: { from: { username: 'MK_GradyBot' } } } })
-  expect(byReply.access().groups[GROUP].threads?.['77']).toEqual({ requireMention: false })
+test("mention A1: Monty's @-tag in an absent topic delivers that one message and leaves access.json byte-identical", () => {
+  const g = mentionRig()
+  const before = g.bytes()
+  expect(g.post({ text: '@grady what do you make of this?' })).toEqual({ decision: 'deliver', addressed: 'tag' })
+  expect(g.bytes()).toBe(before)
+  // Still absent: his next post there, with no mention, is not delivered.
+  expect(g.post({ text: 'and another thing' })).toEqual({ decision: 'drop' })
+  // Every kind of tag, an excused topic, and General: delivered, and nothing written.
+  expect(g.post({ text: 'hi @MK_GradyBot', message: { entities: [{ type: 'mention', offset: 3, length: 12 }] } })).toEqual({ decision: 'deliver', addressed: 'tag' })
+  expect(g.post({ text: '@grady come back' }, 333)).toEqual({ decision: 'deliver', addressed: 'tag' })
+  expect(g.post({ text: '@grady' }, null)).toEqual({ decision: 'deliver', addressed: 'tag' })
+  expect(g.bytes()).toBe(before)
+  expect(g.access().groups[GROUP].threads).toEqual({ '40': { requireMention: false }, '333': { requireMention: true } })
+  // No arrival phrase and no invite event: nothing but the message reaches anyone.
+  expect([...g.saves, ...g.answers, ...g.events]).toEqual([])
+  // Where the bot hears everything the message needed no mention, and says so by saying nothing.
+  expect(g.post({ text: '@grady' }, 40)).toEqual({ decision: 'deliver' })
+  expect(g.post({ text: '@grady', is_forum: false })).toEqual({ decision: 'deliver' })
+  // A mentionPatterns match is a tag too.
   const pat = presence()
   pat.mentionPatterns = ['\\bgrady\\b']
   const byPattern = mentionRig({ access: pat })
-  await byPattern.post({ text: 'grady, thoughts?' })
-  expect(byPattern.log).toEqual(['answer:ARRIVE', 'event:invite:77', 'gate:deliver'])
-  // An excused topic is absent too, and General keys "general".
-  const excused = mentionRig()
-  await excused.post({ text: '@grady come back' }, 333)
-  expect(excused.access().groups[GROUP].threads?.['333']).toEqual({ requireMention: false })
-  const general = mentionRig()
-  await general.post({ text: '@grady' }, null)
-  expect(general.access().groups[GROUP].threads?.general).toEqual({ requireMention: false })
-  expect(general.answers).toEqual([{ chat_id: GROUP, text: 'ARRIVE' }])
-})
-
-test("presence: in a topic the bot created, an /excuse sticks against Monty's plain posts, and his quote-reply to the bot still invites", async () => {
-  // Topic 333 is excused, and its root (message 333) is the bot's own forum_topic_created.
-  const root = { message_id: 333, forum_topic_created: { name: 'Grady' }, from: { username: 'MK_GradyBot' } }
-  const g = mentionRig()
-  const plain = await g.post({ text: 'still thinking out loud', message: { reply_to_message: root } }, 333)
-  expect(plain).toEqual({ plan: undefined, decision: 'drop' })
-  // The id alone marks the root too, as a tee'd or trimmed message carries it.
-  const byId = await g.post({ text: 'and again', message: { reply_to_message: { message_id: 333, from: root.from } } }, 333)
-  expect(byId).toEqual({ plan: undefined, decision: 'drop' })
-  expect(g.access().groups[GROUP].threads?.['333']).toEqual({ requireMention: true })
-  expect(g.saves.length).toBe(0)
-  expect(g.log).toEqual(['gate:drop', 'gate:drop'])
-  // A quote-reply to one of the bot's posts in that topic is a mention, and so an invite.
-  const quote = await g.post({ text: 'yes, do that', message: { reply_to_message: { message_id: 1204, from: root.from } } }, 333)
-  expect(quote.plan).toEqual({ kind: 'act', verb: 'invite', chat_id: GROUP, thread_id: 333, key: '333' })
-  expect(quote.decision).toBe('deliver')
-  expect(g.access().groups[GROUP].threads?.['333']).toEqual({ requireMention: false })
-})
-
-test('presence D3: no mention, a present topic, a non-forum group, an unknown group and a static bridge invite nothing', async () => {
-  const quiet = mentionRig()
-  expect(await quiet.post({ text: 'no name here' })).toEqual({ plan: undefined, decision: 'drop' })
-  const present = mentionRig()
-  expect(await present.post({ text: '@grady' }, 40)).toEqual({ plan: undefined, decision: 'deliver' })
-  const flat = mentionRig()
-  expect((await flat.post({ text: '@grady', is_forum: false })).plan).toBeUndefined()
-  const stat = mentionRig({ isStatic: true })
-  expect(await stat.post({ text: '@grady' })).toEqual({ plan: undefined, decision: 'deliver' })
+  const patBytes = byPattern.bytes()
+  expect(byPattern.post({ text: 'grady, thoughts?' })).toEqual({ decision: 'deliver', addressed: 'tag' })
+  expect(byPattern.bytes()).toBe(patBytes)
+  // A group this bot has no entry for delivers nothing and gains no entry.
   const unknown = mentionRig({ access: { allowFrom: [String(MONTY)], groups: {} } })
-  expect(await unknown.post({ text: '@grady' })).toEqual({ plan: undefined, decision: 'drop' })
-  for (const g of [quiet, present, flat, stat, unknown]) {
-    expect(g.saves).toEqual([])
-    expect(g.answers).toEqual([])
-    expect(g.events).toEqual([])
-  }
-  // A failed write claims nothing; the mention itself is still delivered.
-  const failing = mentionRig()
-  failing.deps.saveAccess = () => { throw new Error('EROFS') }
-  expect((await failing.post({ text: '@grady' })).decision).toBe('deliver')
-  expect(failing.log).toEqual(['gate:deliver'])
-})
+  expect(unknown.post({ text: '@grady' })).toEqual({ decision: 'drop' })
+  expect(unknown.access().groups).toEqual({})
 
-test("presence D4: a peer bot's @mention, or anyone else's, in an absent topic is delivered and writes nothing", async () => {
-  // A person outside the top-level allowFrom, a peer bot, and a bot wearing Monty's id.
-  for (const from of [{ id: 222 }, { id: 333, is_bot: true }, { id: MONTY, is_bot: true }]) {
-    const g = mentionRig()
-    const r = await g.post({ text: '@grady over to you' }, 77, from)
-    expect(r).toEqual({ plan: undefined, decision: 'deliver' })
-    expect(g.saves).toEqual([])
-    expect(g.access()).toEqual(presence())
-    expect(g.answers).toEqual([])
-    expect(g.events).toEqual([])
-    // Still absent: their next un-mentioned post drops.
-    expect((await g.post({ text: 'hello?' }, 77, from)).decision).toBe('drop')
-  }
-})
-
-test('presence D3: handleInbound applies a mention invite through runGroupCommand, after the commands and before gate()', () => {
+  // server.ts cannot be imported (it starts the bot), so its half is read in
+  // the source: between the plans and the gate nothing can write access.json,
+  // and the mention-to-invite plan exists nowhere.
   const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   const start = src.indexOf('async function handleInbound(')
   const body = src.slice(start, src.indexOf('\n}\n', start))
-  const early = body.indexOf("if (command.kind !== 'none') {")
-  const plan = body.indexOf('planMentionInvite(deps, { ...commandMessage, message: ctx.message })')
-  const run = body.indexOf('if (mention) await runGroupCommand(deps, mention)')
-  const gateAt = body.indexOf('gate(ctx)')
-  expect(plan).toBeGreaterThan(early)
-  expect(run).toBeGreaterThan(plan)
-  expect(gateAt).toBeGreaterThan(run)
+  const afterPlans = body.indexOf("  if (huddle.kind === 'answer') void runHuddleAnswer(huddleDeps, huddle)\n")
+  const gateAt = body.indexOf('const result = teeInbound(teeArgs, () => gate(ctx))')
+  expect(afterPlans).toBeGreaterThan(-1)
+  expect(gateAt).toBeGreaterThan(afterPlans)
+  expect(body.slice(afterPlans, gateAt)).not.toMatch(/runGroupCommand|applyGroupCommand|saveAccess|await /)
+  for (const file of ['server.ts', 'invite-excuse.ts', 'wake-check.ts']) {
+    expect([file, readFileSync(join(import.meta.dir, file), 'utf8').includes('planMentionInvite')]).toEqual([file, false])
+  }
   expect(body).toContain("is_forum: 'is_forum' in ctx.chat && ctx.chat.is_forum === true,")
+})
+
+test('mention A2: his name for a bot, as a plain word, delivers to that bot alone with addressed="name", and invites nobody', () => {
+  const f = mentionFleet()
+  // FLEET 39 msg 4324: no @, and neither bot was present in 39.
+  expect(f.post('Werner what do you think?')).toEqual({ Werner: 'name' })
+  expect(f.post('Taiichi, in a manufacturing process, how would you find it?')).toEqual({ Taiichi: 'name' })
+  expect(f.post("I'd like to hear from Werner and Taiichi on this.")).toEqual({ Werner: 'name', Taiichi: 'name' })
+  expect(f.post('what does everybody think?')).toEqual({})
+  // General and an excused topic are absent topics like any other.
+  expect(f.post('Vera?', null)).toEqual({ Vera: 'name' })
+  expect(f.post('ask Maya.', 333)).toEqual({ Maya: 'name' })
+  // A tag outranks the name, and so does a reply.
+  expect(f.post('@werner, Werner, are you there?')).toEqual({ Werner: 'tag' })
+  expect(mentionReason({ text: 'Werner?', reply_to_message: { message_id: 9, from: { username: 'MK_WernerBot' } } }, 'MK_WernerBot', undefined, 'Werner', true)).toBe('reply')
+  // In a topic every bot is present in, everyone hears it and nobody is told "addressed".
+  expect(f.post('Werner what do you think?', 40)).toEqual(Object.fromEntries(ROSTER7.map(a => [a, 'present'])))
+  f.untouched()
+})
+
+test('mention A3: "this page is wrong" mentions nobody; "Page, look at this" mentions Page', () => {
+  const page = (text: string) => mentionReason({ text }, 'MK_PageBot', undefined, 'Page', true)
+  for (const t of ['Page, look at this', 'Page', 'ask Page.', "Page's queue", 'what about Page?', '(Page)', 'Vera and Page: go', 'Page\nplease look']) expect([t, page(t)]).toEqual([t, 'name'])
+  for (const t of ['this page is wrong', 'page', 'PAGE', 'Pages are numbered', 'Pager duty', 'homePage', 'x@Page.com', 'Page_1', 'see page 4']) expect([t, page(t)]).toEqual([t, undefined])
+  // `@Page` is a tag, as it always was.
+  expect(page('@Page look')).toBe('tag')
+  // The name is the bridge's own agent identity. An unverified one, or one
+  // written without its capital, has no pattern and can never match.
+  for (const agent of ['<Agent>', '', undefined, 'page']) {
+    expect(bareNamePattern(agent)).toBeUndefined()
+    expect(mentionReason({ text: 'Page page <Agent>' }, 'MK_PageBot', undefined, agent, true)).toBeUndefined()
+  }
+  // Only where the caller says the sender's word counts.
+  expect(mentionReason({ text: 'Page, look at this' }, 'MK_PageBot', undefined, 'Page')).toBeUndefined()
+  // Through the gate, as Page's bridge decides it.
+  const g = mentionRig({ agent: 'Page' })
+  expect(g.post({ text: 'this page is wrong' })).toEqual({ decision: 'drop' })
+  expect(g.post({ text: 'Page, look at this' })).toEqual({ decision: 'deliver', addressed: 'name' })
+})
+
+test('mention A4: a peer bot\'s post containing "Werner" delivers nothing to an absent Werner, and nobody but Monty mentions by name', () => {
+  // A peer bot, a bot wearing Monty's id, and a person outside the top-level allowFrom.
+  for (const from of [{ id: 333, is_bot: true }, { id: MONTY, is_bot: true }, { id: 222 }]) {
+    const f = mentionFleet()
+    expect(f.post('Werner what do you think?', 39, from)).toEqual({})
+    expect(f.post('Werner what do you think?', null, from)).toEqual({})
+    // Their @-tag is delivered as it always was, and writes nothing.
+    expect(f.post('@werner over to you', 39, from)).toEqual({ Werner: 'tag' })
+    f.untouched()
+  }
+})
+
+test('mention A5: a post filed under the topic root is no reply to the bot; a reply to its own post is, with addressed="reply"', () => {
+  // Topic 333 is excused, and its root (message 333) is the bot's own forum_topic_created.
+  const root = { message_id: 333, forum_topic_created: { name: 'Grady' }, from: { username: 'MK_GradyBot' } }
+  const g = mentionRig()
+  const before = g.bytes()
+  expect(g.post({ text: 'still thinking out loud', message: { reply_to_message: root } }, 333)).toEqual({ decision: 'drop' })
+  // The id alone marks the root too: reply_to equal to message_thread_id (FLEET 39 msg 4324 had reply_to 39).
+  expect(g.post({ text: 'and again', message: { reply_to_message: { message_id: 333, from: root.from } } }, 333)).toEqual({ decision: 'drop' })
+  // His reply to one of the bot's posts there reaches it, and the topic stays excused.
+  expect(g.post({ text: 'yes, do that', message: { reply_to_message: { message_id: 1204, from: root.from } } }, 333)).toEqual({ decision: 'deliver', addressed: 'reply' })
+  // A reply to somebody else's post is no mention.
+  expect(g.post({ text: 'yes, do that', message: { reply_to_message: { message_id: 1205, from: { username: 'MK_MayaBot' } } } }, 333)).toEqual({ decision: 'drop' })
+  expect(g.bytes()).toBe(before)
+  expect([...g.saves, ...g.answers, ...g.events]).toEqual([])
+})
+
+test('mention: the server tells the agent why a mention was delivered, and its instructions promise no invite', () => {
+  const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
+  expect(src).toContain('const addressed = addressedBy(access, { from, chat: ctx.chat, message: ctx.message }, botUsername, ACCESS_AGENT)')
+  expect(src).toContain('        ...(addressed ? { addressed } : {}),\n')
+  expect(src).toContain('A mention never invites you.')
+  expect(src).toContain('addressed="tag"')
+  expect(src).toContain('addressed="name"')
+  expect(src).toContain('addressed="reply"')
+  expect(src).not.toContain('invites you the same way')
+  expect(src).not.toContain('or by a mention from Monty')
 })
 
 test('presence: the invite instruction reads 24h, and /who tells who-hears when a chat is not a forum', async () => {

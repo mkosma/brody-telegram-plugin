@@ -52,9 +52,9 @@ import { spawnSync } from 'child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { basename, join } from 'path'
-import { ALLOWED_UPDATES, everyoneTagged, inboundDecision, inboundText, parseEnvFile, type GateAccess } from './inbound-gate.ts'
+import { ALLOWED_UPDATES, addressedBy, everyoneTagged, inboundDecision, inboundText, parseEnvFile, type GateAccess } from './inbound-gate.ts'
 import { threadKey } from './group-gate.ts'
-import { applyGroupCommand, planGroupCommand, planMentionInvite, type CommandDeps, type CommandPlan } from './invite-excuse.ts'
+import { applyGroupCommand, planGroupCommand, type CommandDeps, type CommandPlan } from './invite-excuse.ts'
 import { makeTee, outEntry, safeTee, teeInbound, isGroupChatId, TEE_DIR, type Tee } from './post-log.ts'
 import { exempt, refusePrivateChat } from './outbound.ts'
 
@@ -100,7 +100,7 @@ function groupPlan(m: GroupMessage, env: ClassifyEnv): CommandPlan {
 /**
  * What the bridge would do with one update, routed as server.ts routes it:
  * bot.command() first, then the message handlers into handleInbound (the
- * /invite plan, then gate()), then callback_query:data, then message_reaction.
+ * /invite plan, then gate(): a mention is the gate's, and invites nothing), then callback_query:data, then message_reaction.
  * Anything without a handler there is dropped and logged by nobody.
  */
 export function classifyUpdate(update: Update, env: ClassifyEnv): Verdict {
@@ -129,18 +129,15 @@ export function classifyUpdate(update: Update, env: ClassifyEnv): Verdict {
     if (plan.kind === 'act') return { action: 'deliver', why: plan.verb, noAck: 'group command' }
     if (plan.kind === 'ignore') return { action: 'drop', why: 'command-not-mine', tee }
 
-    // Monty's mention in a topic the bot is absent from: the bridge must
-    // launch to apply the invite it stands for. Acknowledged like any message,
-    // because the agent then answers it.
-    if (planMentionInvite(planDeps(env), { ...planMessage(m), message: m })) {
-      return { action: 'deliver', why: 'mention-invite', ack: { chat_id, thread_id } }
-    }
-
     const decision = inboundDecision(env.access, ctx, bot, env.agent)
     if (decision === 'deliver') {
       // Monty's @everyone in a topic the bot is present in is a tag to it,
-      // and wakes it as a mention does.
-      const why = m.chat.type === 'private' ? 'dm' : everyoneTagged(env.access, ctx) ? 'everyone' : 'group'
+      // and wakes it as a mention does. A mention where the bot is absent
+      // wakes it for that one message and invites it nowhere: why names the
+      // kind (mention-tag, mention-name, mention-reply), as the bridge's
+      // `addressed` will.
+      const addressed = addressedBy(env.access, ctx, bot, env.agent)
+      const why = m.chat.type === 'private' ? 'dm' : everyoneTagged(env.access, ctx) ? 'everyone' : addressed ? `mention-${addressed}` : 'group'
       return { action: 'deliver', why, ack: { chat_id, thread_id } }
     }
     return { action: 'drop', why: decision === 'pair' ? 'pairing' : 'gate', tee }

@@ -38,19 +38,17 @@
  * when `but` excludes it. `all` beside an explicit name is refused, by the
  * answerer alone, and nothing is applied.
  *
- * SPEC-bridge-presence-by-invite-2026-11-19 item 2: A MENTION INVITES. In a
- * forum, a mention of this bot (its @username, its name, a mentionPatterns
- * match, or a reply to its message) from a top-level `allowFrom` sender, in a
- * topic the bot is absent from, is an /invite for that topic.
- * planMentionInvite returns the plan /invite itself would, runGroupCommand
- * applies it, and the message is then delivered as the mention it is. From
- * anyone else the mention is delivered as before and changes nothing.
+ * A MENTION INVITES NOBODY. Presence changes by /invite and /excuse and by
+ * nothing else. A mention is delivered by the gate as the one message it is
+ * (group-gate.ts) and writes nothing here. That supersedes item 4 of
+ * SPEC-bridge-presence-by-invite-2026-11-19, on Monty's yes of 2026-11-28
+ * (FLEET 39 msg 4351): BRIEF-bridge-mention-delivers-and-huddle-answer-scope.
  */
 
 import { spawn } from 'child_process'
 import { homedir } from 'os'
 import { join } from 'path'
-import { groupDecision, requireMentionFor, threadKey, type GateMessage, type GroupPolicy } from './group-gate.ts'
+import { threadKey, type GroupPolicy } from './group-gate.ts'
 
 export type Verb = 'invite' | 'excuse'
 
@@ -198,29 +196,6 @@ export function planGroupCommand<A extends CommandAccess>(deps: CommandDeps<A>, 
   }
   if (!cmd.names.some(n => mine.has(n))) return { kind: 'ignore' }
   return { kind: 'act', verb: cmd.verb, ...at }
-}
-
-export type MentionMessage = CommandMessage & { message?: GateMessage }
-
-export type MentionDeps<A extends CommandAccess = CommandAccess> = Pick<CommandDeps<A & { mentionPatterns?: string[] }>, 'agent' | 'botUsername' | 'isStatic' | 'loadAccess'>
-
-/**
- * The /invite a mention stands for, or undefined when the message is not one:
- * a forum topic this bot is absent from, in a group it has an entry for, and
- * a mention the gate delivers, from a top-level `allowFrom` sender who is not
- * a bot. The same AUTHORITY as /invite: only Monty may change presence. A
- * static bridge can apply nothing, so its mentions stay plain mentions.
- */
-export function planMentionInvite<A extends CommandAccess>(deps: MentionDeps<A>, msg: MentionMessage): Extract<CommandPlan, { kind: 'act' }> | undefined {
-  if (msg.chat_type !== 'group' && msg.chat_type !== 'supergroup') return undefined
-  if (!msg.is_forum || deps.isStatic) return undefined
-  if (!msg.from || msg.from.is_bot) return undefined
-  const access = deps.loadAccess()
-  if (!access.allowFrom.includes(String(msg.from.id))) return undefined
-  const policy = access.groups[msg.chat_id]
-  if (!policy || !requireMentionFor(policy, msg.message_thread_id, true)) return undefined
-  if (groupDecision(policy, String(msg.from.id), msg.message, deps.botUsername(), access.mentionPatterns, deps.agent, true) !== 'deliver') return undefined
-  return { kind: 'act', verb: 'invite', chat_id: msg.chat_id, thread_id: msg.message_thread_id, key: threadKey(msg.message_thread_id) }
 }
 
 export type CommandResult = 'changed' | 'unchanged' | 'static' | 'failed'
