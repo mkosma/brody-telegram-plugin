@@ -60,7 +60,7 @@ const fileStamp = (path: string): string => {
   return `${st.mtimeMs}:${st.size}`
 }
 
-function spawnAndon(argv: string[]): void {
+export function spawnAndon(argv: string[]): void {
   try {
     const p = spawn(FLEET_ANDON_BIN, argv, { stdio: 'ignore', detached: true })
     p.on('error', err => process.stderr.write(`telegram channel: fleet-andon did not run: ${err}\n`))

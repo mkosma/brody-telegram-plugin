@@ -29,10 +29,10 @@ import { Bot, GrammyError, InlineKeyboard, type Context, type Transformer } from
 import type { ReactionTypeEmoji } from 'grammy/types'
 import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, renameSync, realpathSync, chmodSync } from 'fs'
-import { homedir } from 'os'
+import { homedir, hostname } from 'os'
 import { join, sep, basename } from 'path'
 import { tapToast, type TapOutcome } from './tap-toast.ts'
-import { outboundLoader, type Outbound } from './outbound-loader.ts'
+import { outboundLoader, spawnAndon, type Outbound } from './outbound-loader.ts'
 import type { PrivateChatExemption } from './outbound.ts'
 import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, TEE_DIR } from './post-log.ts'
 import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePostsFile, type HuddleDeps, type HuddlePlan, type HuddlePlanDeps } from './huddle.ts'
@@ -50,7 +50,7 @@ import { replyContext } from './reply-context.ts'
 import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
 import { OwnSent, reactionIsOurs, notOursEntry } from './own-sent.ts'
 import { recordGroupAdmin } from './group-admin.ts'
-import { openTapped, tappedLabel, type OmfTapDeps } from './omf-tap.ts'
+import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT_FALLBACK_OWNER, type OmfTapDeps, type TapLookupDeps } from './omf-tap.ts'
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
@@ -930,6 +930,21 @@ const omfTapDeps: OmfTapDeps = {
   },
   stderr: s => process.stderr.write(s),
 }
+// Where an omf: id is looked up: maxi's store, from whichever host this
+// bridge runs on, read at launch from the hostname and never from the bot.
+const omfHost = hostname().split('.')[0]
+const omfStore = storePath(omfHost)
+const omfLookupDeps: TapLookupDeps = {
+  host: omfHost,
+  path: omfStore,
+  alarm: storeAlarm({
+    andon: spawnAndon,
+    host: omfHost,
+    owner: ACCESS_AGENT === '<Agent>' ? STORE_ALERT_FALLBACK_OWNER : ACCESS_AGENT,
+    path: omfStore,
+  }),
+  stderr: s => process.stderr.write(s),
+}
 
 // Alert buttons (al:, aw:) and the thumbs-down hand-off: alert-tap.ts.
 // Posts are logged like the bridge's other own posts when the chat is a group.
@@ -1094,23 +1109,13 @@ bot.on('callback_query:data', async ctx => {
       await ctx.answerCallbackQuery({ text: 'Not authorized.' }).catch(() => {})
       return
     }
-    const STORE = '/Users/monty/.agents/_store/open-buttons.json'
-    let target: string | undefined
-    try {
-      const fs = await import('node:fs')
-      target = JSON.parse(fs.readFileSync(STORE, 'utf8'))[omfMatch[1]]
-    } catch (e) {
-      process.stderr.write(`omf store unreadable: ${e}\n`)
-    }
-    if (!target) {
-      // Say so rather than spinning. A button whose id has been swept is a
-      // real state and the tap must not look like a silent failure.
-      await ctx.answerCallbackQuery({ text: 'That link has expired.' }).catch(() => {})
-      return
-    }
+    // The id is looked up in maxi's store, wherever this bridge runs, and a
+    // store that cannot be read says so instead of "expired" (omf-tap.ts).
+    const { toast, target } = resolveTap(omfLookupDeps, omfMatch[1])
     // ACKNOWLEDGE FIRST, THEN DO THE WORK. Monty asked for feedback that the
     // click landed; the toast is the feedback and it must not wait on obsidian.
-    await ctx.answerCallbackQuery({ text: `Opening ${target.split('/').pop()}` }).catch(() => {})
+    await ctx.answerCallbackQuery({ text: toast }).catch(() => {})
+    if (!target) return
     void markTap()
     // --clicked: a tap IS the click, so this is mode (a) - the document goes
     // into the ACTIVE tab and Obsidian comes forward. Without it the script

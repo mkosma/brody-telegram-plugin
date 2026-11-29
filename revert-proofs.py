@@ -37,6 +37,9 @@ Extended for BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28
 for a bot is a mention, and `huddle answer` runs only on what can answer a
 huddle. It supersedes item 4 of the presence spec, so D3, D3w, D3s, D4 and
 D4b (a mention invites) are gone, and D5 proves the wake on a mention.
+Extended for BRIEF-bridge-reads-the-open-button-store-on-maxi-2026-11-29
+(ids OM*): the omf: tap reads the store on maxi from any host, an unreadable
+store is not an expired link, and the target is rewritten for this host.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -278,6 +281,47 @@ REVERTS = [
      "    void openTapped(omfTapDeps, {\n",
      "    void ((_: unknown) => {})({\n",
      "omf: the server handler opens through openTapped, with the tapped message's chat and thread"),
+    # BRIEF-bridge-reads-the-open-button-store-on-maxi-2026-11-29
+    ("OM1", "omf store on maxi", "omf-tap.ts",
+     "  return env.OPEN_BUTTONS_STORE || (host === STORE_HOST ? CANONICAL_STORE : AWAY_STORE)",
+     "  return env.OPEN_BUTTONS_STORE || CANONICAL_STORE",
+     "omf store: on mini the bridge reads maxi's mount, on maxi the local path"),
+    ("OM2", "omf store override", "omf-tap.ts",
+     "  return env.OPEN_BUTTONS_STORE || (host === STORE_HOST ? CANONICAL_STORE : AWAY_STORE)",
+     "  return host === STORE_HOST ? CANONICAL_STORE : AWAY_STORE",
+     "omf store: OPEN_BUTTONS_STORE overrides the path on every host"),
+    ("OM3", "omf unreadable toast", "omf-tap.ts",
+     "    return { toast: STORE_UNREADABLE_TOAST }",
+     "    return { toast: EXPIRED_TOAST }",
+     "omf store: an unreadable store toasts that the list cannot be reached and raises one P1, never \"expired\""),
+    ("OM4", "omf unreadable raise", "omf-tap.ts",
+     "      state = 'bad'\n      deps.andon([",
+     "      state = 'bad'\n      void ([",
+     "omf store: an unreadable store toasts that the list cannot be reached and raises one P1, never \"expired\""),
+    ("OM5", "omf raise once", "omf-tap.ts",
+     "      if (state === 'bad') return\n",
+     "",
+     "omf store: an unreadable store toasts that the list cannot be reached and raises one P1, never \"expired\""),
+    ("OM6", "omf resolve", "omf-tap.ts",
+     "        if (state !== 'good') deps.andon(['--key', key, '--resolve', '--owner', deps.owner])\n",
+     "",
+     "omf store: the next good read resolves the alert, once"),
+    ("OM7", "omf not an object", "omf-tap.ts",
+     "  if (store === null || typeof store !== 'object' || Array.isArray(store)) {\n    return { kind: 'unreadable', why: 'it is not a JSON object' }\n  }\n",
+     "  if (store === null || typeof store !== 'object') return { kind: 'expired' }\n",
+     "omf store: a store that is not a JSON object is unreadable"),
+    ("OM8", "omf expired", "omf-tap.ts",
+     "  if (found.kind === 'expired') return { toast: EXPIRED_TOAST }",
+     "  if (found.kind === 'expired') return { toast: STORE_UNREADABLE_TOAST }",
+     "omf store: a missing id in a readable store still says the link has expired, and raises nothing"),
+    ("OM9", "omf target on host", "omf-tap.ts",
+     "  const target = targetOnThisHost(found.target, deps.host)",
+     "  const target = found.target",
+     "omf store: a target stored in maxi's terms is handed to the open in this host's terms"),
+    ("OM10", "omf store wiring", "server.ts",
+     "const omfStore = storePath(omfHost)",
+     "const omfStore = '/Users/monty/.agents/_store/open-buttons.json'",
+     "omf store: the server handler looks the id up through resolveTap, on the store for this host"),
     # SPEC-on-call-agents-wake-and-sleep-2026-11-09, "The wake check"
     ("W1", "wake: exit 10", "wake-check.ts",
      "      if (v.action === 'deliver') {\n        if (dropsThisPage > 0) {",

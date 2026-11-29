@@ -899,6 +899,140 @@ test('omf: the server handler opens through openTapped, with the tapped message\
   expect(body).not.toMatch(/(?<!\.)\bexec\(/)
 })
 
+// --- omf: the store on maxi, read from any host --------------------------------
+// BRIEF-bridge-reads-the-open-button-store-on-maxi-2026-11-29. The bridge
+// reads the store where open-button writes it, an unreadable store is not an
+// expired link, and a stored target is rewritten for the host it is opened from.
+import {
+  storePath, targetOnThisHost, lookupButton, storeAlarm, resolveTap, storeAlertKey,
+  CANONICAL_STORE, AWAY_STORE, EXPIRED_TOAST, STORE_UNREADABLE_TOAST,
+} from './omf-tap.ts'
+
+const OMF_ID = 'abc123'
+const OMF_STORED = '/Users/monty/notes/drill/NOTE-x.md'
+const omfStoreJson = JSON.stringify({ [OMF_ID]: OMF_STORED, _meta: { [OMF_ID]: { from: 'Maya' } } })
+
+function tapHarness(host: string, read: (path: string) => string, env: Record<string, string | undefined> = {}) {
+  const reads: string[] = []
+  const andon: string[][] = []
+  const errs: string[] = []
+  const path = storePath(host, env)
+  const deps = {
+    host, path,
+    alarm: storeAlarm({ andon: argv => { andon.push(argv) }, host, owner: 'Maya', path }),
+    stderr: (s: string) => { errs.push(s) },
+    read: (p: string) => { reads.push(p); return read(p) },
+  }
+  return { deps, reads, andon, errs }
+}
+
+test('omf store: on mini the bridge reads maxi\'s mount, on maxi the local path', () => {
+  expect(storePath('mini', {})).toBe('/Volumes/maxi/.agents/_store/open-buttons.json')
+  expect(storePath('mbp', {})).toBe(AWAY_STORE)
+  expect(storePath('maxi', {})).toBe('/Users/monty/.agents/_store/open-buttons.json')
+  expect(CANONICAL_STORE).toBe('/Users/monty/.agents/_store/open-buttons.json')
+  const mini = tapHarness('mini', () => omfStoreJson)
+  expect(resolveTap(mini.deps, OMF_ID).target).toBeDefined()
+  expect(mini.reads).toEqual(['/Volumes/maxi/.agents/_store/open-buttons.json'])
+  const maxi = tapHarness('maxi', () => omfStoreJson)
+  resolveTap(maxi.deps, OMF_ID)
+  expect(maxi.reads).toEqual(['/Users/monty/.agents/_store/open-buttons.json'])
+})
+
+test('omf store: OPEN_BUTTONS_STORE overrides the path on every host', () => {
+  for (const host of ['maxi', 'mini']) {
+    const h = tapHarness(host, () => omfStoreJson, { OPEN_BUTTONS_STORE: '/tmp/drill/open-buttons.json' })
+    resolveTap(h.deps, OMF_ID)
+    expect(h.reads).toEqual(['/tmp/drill/open-buttons.json'])
+  }
+})
+
+test('omf store: an unreadable store toasts that the list cannot be reached and raises one P1, never "expired"', () => {
+  const h = tapHarness('mini', () => { throw new Error('ENOENT: no such file or directory') })
+  const out = resolveTap(h.deps, OMF_ID)
+  expect(out).toEqual({ toast: "Can't reach the button list on maxi" })
+  expect(out.toast).toBe(STORE_UNREADABLE_TOAST)
+  expect(out.toast).not.toBe(EXPIRED_TOAST)
+  expect(h.andon).toHaveLength(1)
+  const raise = h.andon[0]
+  expect(raise.slice(0, 6)).toEqual(['--severity', 'P1', '--owner', 'Maya', '--key', 'omf-store-unreadable@mini'])
+  expect(storeAlertKey('mini')).toBe('omf-store-unreadable@mini')
+  expect(raise).not.toContain('--resolve')
+  expect(raise[raise.indexOf('--message') + 1]).toContain('/Volumes/maxi/.agents/_store/open-buttons.json')
+  expect(raise[raise.indexOf('--message') + 1]).toContain('ENOENT')
+  expect(h.errs.join('')).toContain('omf store unreadable')
+  // A second tap against the same dead store does not raise again.
+  resolveTap(h.deps, OMF_ID)
+  expect(h.andon).toHaveLength(1)
+})
+
+test('omf store: a store that is not a JSON object is unreadable', () => {
+  for (const body of ['', '{"abc123": ', '[]', 'null', '"x"']) {
+    expect(lookupButton('/x', OMF_ID, () => body).kind).toBe('unreadable')
+  }
+})
+
+test('omf store: the next good read resolves the alert, once', () => {
+  let up = false
+  const h = tapHarness('mini', () => { if (!up) throw new Error('stale NFS handle'); return omfStoreJson })
+  resolveTap(h.deps, OMF_ID)
+  up = true
+  expect(resolveTap(h.deps, OMF_ID).toast).toBe('Opening NOTE-x.md')
+  expect(h.andon).toHaveLength(2)
+  expect(h.andon[1]).toEqual(['--key', 'omf-store-unreadable@mini', '--resolve', '--owner', 'Maya'])
+  resolveTap(h.deps, OMF_ID)
+  resolveTap(h.deps, 'ffffff')
+  expect(h.andon).toHaveLength(2)
+  // It can go bad again, and that is a new raise.
+  up = false
+  resolveTap(h.deps, OMF_ID)
+  expect(h.andon).toHaveLength(3)
+  expect(h.andon[2]).toContain('P1')
+})
+
+test('omf store: a missing id in a readable store still says the link has expired, and raises nothing', () => {
+  const h = tapHarness('mini', () => omfStoreJson)
+  expect(resolveTap(h.deps, 'ffffff')).toEqual({ toast: 'That link has expired.' })
+  // _meta sits beside the ids and is not a target.
+  expect(lookupButton('/x', '_meta', () => omfStoreJson)).toEqual({ kind: 'expired' })
+  expect(h.andon.filter(a => !a.includes('--resolve'))).toEqual([])
+  expect(h.errs).toEqual([])
+})
+
+test('omf store: a target stored in maxi\'s terms is handed to the open in this host\'s terms', () => {
+  const mini = tapHarness('mini', () => omfStoreJson)
+  expect(resolveTap(mini.deps, OMF_ID)).toEqual({ toast: 'Opening NOTE-x.md', target: '/Volumes/maxi/notes/drill/NOTE-x.md' })
+  const maxi = tapHarness('maxi', () => omfStoreJson)
+  expect(resolveTap(maxi.deps, OMF_ID)).toEqual({ toast: 'Opening NOTE-x.md', target: OMF_STORED })
+  // A file on mini's own disk is stored as maxi mounts it; mini has no mount of itself.
+  expect(targetOnThisHost('/Volumes/mini/dev/agents/x.md', 'mini')).toBe('/Users/monty/dev/agents/x.md')
+  expect(targetOnThisHost('/Volumes/mini/dev/agents/x.md', 'maxi')).toBe('/Volumes/mini/dev/agents/x.md')
+  expect(targetOnThisHost('/Volumes/mbp/x.md', 'mini')).toBe('/Volumes/mbp/x.md')
+})
+
+test('omf store: a real store file is read from disk, and a missing one is unreadable', () => {
+  const d = mkdtempSync(join(tmpdir(), 'omf-store-'))
+  const path = join(d, 'open-buttons.json')
+  expect(lookupButton(path, OMF_ID).kind).toBe('unreadable')
+  fsWrite(path, omfStoreJson)
+  expect(lookupButton(path, OMF_ID)).toEqual({ kind: 'found', target: OMF_STORED })
+  expect(lookupButton(path, 'ffffff')).toEqual({ kind: 'expired' })
+  realFs.rmSync(d, { recursive: true, force: true })
+})
+
+test('omf store: the server handler looks the id up through resolveTap, on the store for this host', () => {
+  const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
+  const start = src.indexOf('const omfMatch = ')
+  const body = src.slice(start, src.indexOf('const openMatch = ', start))
+  expect(body).toContain('const { toast, target } = resolveTap(omfLookupDeps, omfMatch[1])')
+  expect(body).toContain('await ctx.answerCallbackQuery({ text: toast })')
+  expect(body).toContain('if (!target) return')
+  expect(src).toContain("const omfHost = hostname().split('.')[0]")
+  expect(src).toContain('const omfStore = storePath(omfHost)')
+  expect(src).toContain('andon: spawnAndon,')
+  expect(src).not.toContain('_store/open-buttons.json')
+})
+
 // --- SPEC-bridge-who-and-all-2026-11-12 -------------------------------------
 // /who answered by one bridge, and "all" / "all but <names>" for /invite and
 // /excuse. Each test below has a revert in revert-proofs.py (ids A*).
