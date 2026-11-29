@@ -1466,7 +1466,7 @@ test('presence D6: who-hears and the gate agree on who is present', () => {
   expect(says).toEqual(gate)
   // The spec's fixture, spelled out: group false, 40 invited, 333 excused, 77 never entered.
   const forum = (key: string) => settings[cases.findIndex(c => c.name === 'group false' && c.forum && c.key === key)]
-  expect([forum('40'), forum('333'), forum('77'), forum('general')]).toEqual(['hears everything', 'excused here', 'only when tagged', 'only when tagged'])
+  expect([forum('40'), forum('333'), forum('77'), forum('general')]).toEqual(['hears everything', 'excused here', 'only when tagged or named', 'only when tagged or named'])
 })
 
 // --- SPEC-bridge-presence-by-invite-2026-11-19, amendment C ----------------------
