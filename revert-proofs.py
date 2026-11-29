@@ -46,6 +46,9 @@ bridge computes, and a reply from another bot is a would-refuse line, sent.
 Extended for BRIEF-bridge-md-command-2026-11-29 (ids MD*): /md <url> is
 answered by one bridge, from Monty only, for a web link only, as text up to
 4000 characters and as a document past that, in md-command.ts.
+Extended for BRIEF-ghost-reaction-reaches-page-2026-11-29 (ids GH*): his 👻 in
+the FLEET supergroup is one dispatch to Page from her bridge alone, and no
+session is handed it, in ghost.ts.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -1522,6 +1525,24 @@ REVERTS = [
      "    ? (async () => deps.react(plan.chat_id, plan.message_id!))().catch(",
      "    ? (async () => {})().catch(",
      "md: a short page from Monty posts as plain text on the answerer alone, as a reply to his command, after a \U0001f440"),
+    # BRIEF-ghost-reaction-reaches-page-2026-11-29: his ghost is one dispatch
+    # to Page, from her bridge alone, and no session's turn.
+    ("GH1", "ghost Page only", "ghost.ts",
+     "  if (deps.agent !== GHOST_TO) return true\n",
+     "",
+     "ghost: a \U0001f47b on a Vera-bot message reaches Page's bridge alone and makes one dispatch to Page with the link, whose it is and the text"),
+    ("GH2", "ghost seen", "ghost.ts",
+     "  if (deps.seen.has(seenKey)) return true\n\n  const post = await findPost(deps, r.chat_id, r.message_id)\n  if (deps.seen.has(seenKey)) return true\n",
+     "\n  const post = await findPost(deps, r.chat_id, r.message_id)\n",
+     "ghost: the same reaction delivered twice makes one dispatch"),
+    ("GH3", "ghost no turn", "server.ts",
+     "      ts: new Date((reaction.date ?? 0) * 1000).toISOString(),\n    })) continue\n",
+     "      ts: new Date((reaction.date ?? 0) * 1000).toISOString(),\n    })) {}\n",
+     "reactions, end to end: his \U0001f47b on Page's bridge is one dispatch to Page and no turn; on any other bridge it is neither"),
+    ("GH4", "ghost removed", "ghost.ts",
+     "  if (r.action !== 'added') {\n",
+     "  if (false) {\n",
+     "ghost: a \U0001f47b removed is one log line and no dispatch"),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)

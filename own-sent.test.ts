@@ -237,9 +237,9 @@ function startStub() {
 
 const script = (file: string, body: string) => { writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o755) }
 
-function startBridge(apiRoot: string, prepare: (home: string) => void = () => {}) {
+function startBridge(apiRoot: string, prepare: (home: string) => void = () => {}, agent = 'Testy') {
   const home = mkdtempSync(join(tmpdir(), 'own-sent-'))
-  const state = join(home, 'telegram-testy')
+  const state = join(home, `telegram-${agent.toLowerCase()}`)
   mkdirSync(state)
   mkdirSync(join(home, 'bin'))
   mkdirSync(join(home, 'tee'))
@@ -266,7 +266,7 @@ function startBridge(apiRoot: string, prepare: (home: string) => void = () => {}
     env: {
       PATH: `${join(home, 'bin')}:${process.env.PATH ?? '/usr/bin:/bin'}`,
       HOME: home,
-      AGENT_CLASS: 'Testy',
+      AGENT_CLASS: agent,
       TELEGRAM_STATE_DIR: state,
       TELEGRAM_BOT_TOKEN: TOKEN,
       TELEGRAM_API_ROOT: apiRoot,
@@ -276,6 +276,7 @@ function startBridge(apiRoot: string, prepare: (home: string) => void = () => {}
       ALERT_TAP_LOG: join(home, 'alert-taps.jsonl'),
       PAGE_TOPICS_FILE: join(home, 'topics.json'),
       TAIL_FLEET_POSTS_BIN: join(home, 'bin', 'tail-fleet-posts'),
+      BRIDGE_GHOST_LOG: join(home, 'ghost.jsonl'),
     },
     stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
   })
@@ -403,4 +404,30 @@ test('reactions, end to end: an unreadable post log delivers every reaction and 
   expect(bridge.reactions()).toEqual(['2420:🔥', '2421:👏'])
   expect(bridge.stderr().split('\n').filter(l => l.includes('own post log unreadable')).length).toBe(1)
   bridge.kill()
+})
+
+test('reactions, end to end: his 👻 on Page\'s bridge is one dispatch to Page and no turn; on any other bridge it is neither', async () => {
+  for (const agent of ['Page', 'Testy']) {
+    const stub = startStub()
+    const bridge = startBridge(stub.url, () => {}, agent)
+    await bridge.start()
+    stub.react(SUPER, 2420, '👻')   // a peer's post, not this bot's
+    stub.react(SUPER, 2420, '👻')   // the same reaction delivered twice
+    stub.react(DM, 57, '👌')        // the marker that the two above were handled
+    await until(() => bridge.reactions().includes('57:👌'))
+    // Both group reactions still went to the one reaction log (a DM's never does).
+    await until(() => bridge.json('reactions.jsonl').length === 2)
+    if (agent === 'Page') {
+      await until(() => bridge.lines('ghost.jsonl').length === 1)
+      expect(bridge.lines('dispatch.calls')).toEqual([expect.stringContaining('send --to agent:Page --from Page --tier 1 --subject 👻 from Monty: topic unknown msg 2420 --body -')])
+      expect(bridge.json('ghost.jsonl').map(l => [l.message_id, l.ok, l.via])).toEqual([[2420, true, 'bridge']])
+    } else {
+      expect(bridge.lines('dispatch.calls')).toEqual([])
+      expect(bridge.lines('ghost.jsonl')).toEqual([])
+    }
+    // Neither bridge handed it to its session, nor wrote it as a not-ours line.
+    expect(bridge.reactions()).toEqual(['57:👌'])
+    expect(bridge.tee().filter(l => l.type === 'reaction')).toEqual([])
+    bridge.kill()
+  }
 })

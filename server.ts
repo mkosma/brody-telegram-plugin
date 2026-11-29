@@ -34,7 +34,7 @@ import { join, sep, basename } from 'path'
 import { tapToast, type TapOutcome } from './tap-toast.ts'
 import { outboundLoader, spawnAndon, type Outbound } from './outbound-loader.ts'
 import type { PrivateChatExemption } from './outbound.ts'
-import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, TEE_DIR } from './post-log.ts'
+import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, isGroupChatType, TEE_DIR } from './post-log.ts'
 import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePostsFile, type HuddleDeps, type HuddlePlan, type HuddlePlanDeps } from './huddle.ts'
 import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
 import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
@@ -46,6 +46,8 @@ import {
   parseAlertTap, serveAlertTap, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog,
   type AlertTapDeps, type ThumbsDownDeps, type ReactionLogDeps,
 } from './alert-tap.ts'
+import { handleGhost, appendGhostLog, readPageTopicNames, type GhostDeps } from './ghost.ts'
+import { TopicTitles } from './topic-titles.ts'
 import { runCreateForumTopic, runEditForumTopic } from './forum-topic.ts'
 import { replyContext } from './reply-context.ts'
 import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
@@ -173,6 +175,8 @@ bot.api.config.use(refusePrivateChat as Transformer)
 // reaction in a group reaches the session only on one of those (own-sent.ts).
 const ownSent = new OwnSent()
 const tee = ownSent.wrap(makeTee({ dir: TEE_DIR, bot: () => botUsername }))
+// Forum topic titles, learned from what this bridge receives (topic-titles.ts).
+const topicTitles = new TopicTitles({ dir: TEE_DIR, bot: () => botUsername })
 
 // The tag relay (spec item 3): a group post of ours that tags another fleet
 // agent's bot (MK_<Name>Bot) is delivered to that agent as a `dispatch send`
@@ -474,6 +478,8 @@ const mcp = new Server(
       'reply accepts file paths (files: ["/abs/path.png"]) for attachments. Use react to add emoji reactions, and edit_message for interim progress updates. Edits don\'t trigger push notifications — when a long task completes, send a new reply so the user\'s device pings.',
       '',
       'Reaction events arrive as <channel source="telegram" type="reaction" chat_id="..." message_id="..." user="..." reaction="..." action="added|removed" ts="..."/>. A reaction on a message is a lightweight confirmation signal — treat 👍 as "yes/proceed", 👎 as "no/cancel" unless context suggests otherwise.',
+      '',
+      'A 👻 from Monty means he did not see, or cannot find, the answer or reference he is waiting on. It is Page\'s, handed to her by the bridge as a dispatch, and no session is given it as a reaction event. Any other agent who sees one does nothing about it.',
       '',
       'To attach inline keyboard buttons to an outbound message, pass reply_markup with an inline_keyboard array. Each button needs text (label) and callback_data (a short string you choose). A button also takes an optional style: "primary" (blue), "success" (green) or "danger" (red). Set one - the default has no color and renders nearly invisible against a macOS dark theme, which is a complaint Monty has actually made. When Monty taps a button, a callback_query event arrives as <channel source="telegram" type="callback_query" chat_id="..." message_id="..." callback_data="..." user="..." ts="..."/>.',
       '',
@@ -996,6 +1002,19 @@ const thumbsDownDeps: ThumbsDownDeps = {
   stderr: s => process.stderr.write(s),
   seen: new Set<string>(),
 }
+// His 👻 in the FLEET supergroup, handed to Page by her bridge alone (ghost.ts).
+const ghostDeps: GhostDeps = {
+  run: spawnOutRunner,
+  read: spawnOutput,
+  agent: ACCESS_AGENT,
+  allowFrom: () => loadAccess().allowFrom,
+  topics: () => readTopics(),
+  title: (chat_id, thread_id) => topicTitles.get(chat_id, thread_id),
+  pageTopicNames: () => readPageTopicNames(),
+  log: entry => appendGhostLog(entry),
+  stderr: s => process.stderr.write(s),
+  seen: new Set<string>(),
+}
 // Every reaction of his in a group, into the fleet's one reaction log (reaction-log.ts).
 const reactionSinkDeps: ReactionLogSinkDeps = {
   run: spawnOutRunner,
@@ -1306,6 +1325,13 @@ bot.on('message_reaction', async ctx => {
     // Grady as one dispatch, from the bridge, and is not also handed to the
     // session: the hand-off must not depend on a turn, and must happen once.
     if (await handleThumbsDown(thumbsDownDeps, { chat_id, message_id: msgId, emoji, action, user_id: userId })) continue
+    // His 👻 in the FLEET supergroup is Page's: her bridge sends it to her
+    // queue as one dispatch, and no bridge hands it to its session, hers
+    // included. Before the ours check, since it is on anyone's message.
+    if (await handleGhost(ghostDeps, {
+      chat_id, message_id: msgId, emoji, action, user_id: userId,
+      ts: new Date((reaction.date ?? 0) * 1000).toISOString(),
+    })) continue
     // Every admin bot in a group is sent every reaction there. One on a
     // peer's message is a line in the post log and no turn: the reaction log
     // above is how any agent learns of it.
@@ -1332,6 +1358,11 @@ bot.on('message_reaction', async ctx => {
       process.stderr.write(`telegram channel: failed to deliver reaction to Claude: ${err}\n`)
     })
   }
+})
+
+// A topic created or renamed: its title, for the ghost hand-off (topic-titles.ts).
+bot.on(['message:forum_topic_created', 'message:forum_topic_edited'], ctx => {
+  if (ctx.chat && isGroupChatType(ctx.chat.type)) topicTitles.see(String(ctx.chat.id), ctx.message)
 })
 
 bot.on('message:text', async ctx => {
@@ -1563,6 +1594,8 @@ async function handleInbound(
   attachment?: AttachmentMeta,
 ): Promise<void> {
   if (ctx.chat && 'title' in ctx.chat && ctx.chat.title) groupTitles.set(String(ctx.chat.id), ctx.chat.title)
+  // A message in a forum topic names the topic through its root (topic-titles.ts).
+  if (ctx.chat && isGroupChatType(ctx.chat.type)) topicTitles.see(String(ctx.chat.id), ctx.message)
 
   const teeArgs = { message: ctx.message, chat: ctx.chat, from: ctx.from, text, tee }
 
