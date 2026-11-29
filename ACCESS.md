@@ -92,6 +92,8 @@ edit-telegram-access Vera thread -1001654782309 39 --clear
 
 **`/who`.** From a sender in the top-level `allowFrom`, `/who` in a topic asks which bots hear it. Only the answerer's bridge replies: it runs `who-hears <thread_id|general> --chat <chat_id>` (Vera's script in the agents repo), bounded at 15 seconds, and posts its output in the same thread, or one line `/who failed: ...`. The session takes no part, so the answer arrives while it is busy.
 
+**`/md <url>`.** From a sender in the top-level `allowFrom`, `/md` followed by one `http` or `https` link is served by the bridge, not the agent: only the answerer's bridge acts, putting a 👀 on the command, running `extract-page-text-as-markdown` bounded at 60 seconds, and replying in the thread with the page's text (as a `.md` document when it is over 4000 characters), and every other bridge drops it, so an agent that sees `/md` does nothing.
+
 The bridge answers in the thread itself, with one random line from the agent's `~/dev/agents/agents/<Agent>/telegram-phrases.json` (`{"arrive": [...], "depart": [...]}`, read on each use; a phrase that is empty or over 12 words is skipped, and a bot never repeats its last line). Without a usable list it answers `<Name> here.` or `<Name> out.` and logs one stderr line. The session is told with a channel event carrying `command` and `thread_key`. Under `TELEGRAM_ACCESS_MODE=static` the bot answers that it can't change its settings and changes nothing.
 
 To restrict which members can trigger the bot in a group, set that group's `"allowFrom"` list by hand in `access.json`. There is no command for it yet.

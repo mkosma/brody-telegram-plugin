@@ -25,7 +25,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { Bot, GrammyError, InlineKeyboard, type Context, type Transformer } from 'grammy'
+import { Bot, GrammyError, InlineKeyboard, InputFile, type Context, type Transformer } from 'grammy'
 import type { ReactionTypeEmoji } from 'grammy/types'
 import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, renameSync, realpathSync, chmodSync } from 'fs'
@@ -37,6 +37,7 @@ import type { PrivateChatExemption } from './outbound.ts'
 import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, TEE_DIR } from './post-log.ts'
 import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePostsFile, type HuddleDeps, type HuddlePlan, type HuddlePlanDeps } from './huddle.ts'
 import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
+import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
 import { type GroupPolicy } from './group-gate.ts'
 import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
@@ -483,6 +484,8 @@ const mcp = new Server(
       'pin_message pins ONE message: your own one-line question to Monty, in the topic where the work is, and only a question that is his call (money, his name, something hard to undo, his taste). One pin per topic at a time. Whoever pins, unpins: the bridge unpins it when he replies to that message, taps one of its buttons or puts a 👍 on it; if he answers any other way, call unpin_message yourself. list_pins shows the pins this bot holds, including after a restart. A pin unanswered for 24 hours is filed with Page.',
       '',
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
+      '',
+      'In a group, /md <url> is served by the bridge itself: Vera\'s bridge posts the page\'s text in the topic, and it is never delivered to you as a message. If you see one anyway, do nothing.',
       '',
       'In a group, Monty can open a topic to you with /invite and close it with /excuse. The bridge applies it and answers him in the topic itself; you are told as a <channel ... command="invite"|"excuse" thread_key="..."> event, where thread_key is the topic\'s message_thread_id or "general". Do not answer it again. On an invite, read the topic with `tail-fleet-posts --thread <id> --since 24h` before you answer; you were not following it.',
       '',
@@ -1483,6 +1486,34 @@ function commandDeps(ctx: Context, text: string): CommandDeps<Access> {
   }
 }
 
+// /md <url> (md-command.ts): the page's text, posted by the answerer's bridge
+// as a reply to his command. Plain text, link previews off; a long page goes
+// as a .md document. Logged like every other post this bridge makes.
+const mdPlanDeps: MdPlanDeps = { agent: ACCESS_AGENT, loadAccess }
+const mdDeps: MdDeps = {
+  run: spawnGroupOutput,
+  react: async (chat_id, message_id) => {
+    await bot.api.setMessageReaction(chat_id, message_id, [{ type: 'emoji', emoji: '👀' }])
+  },
+  post: async (chat_id, text, thread_id, reply_to) => {
+    const sent = await bot.api.sendMessage(chat_id, text, {
+      ...(thread_id != null ? { message_thread_id: thread_id } : {}),
+      ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
+      link_preview_options: { is_disabled: true },
+    })
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false }))
+  },
+  postFile: async (chat_id, path, filename, caption, thread_id, reply_to) => {
+    const sent = await bot.api.sendDocument(chat_id, new InputFile(path, filename), {
+      caption,
+      ...(thread_id != null ? { message_thread_id: thread_id } : {}),
+      ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
+    })
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text: `(document: ${filename}) ${caption}`, edit: false }))
+  },
+  log: entry => appendMdLog({ ...entry, bot: botUsername || null, agent: ACCESS_AGENT }),
+}
+
 // The huddle's posts (huddle.ts). A section is MarkdownV2 from `huddle`; an
 // answer's echo is plain. Logged like every other post this bridge makes.
 // Every one is recorded as a huddle post, so his numbered reply to one is an
@@ -1558,6 +1589,16 @@ async function handleInbound(
     // Not awaited: who-hears may take its whole bound, and updates are handled in turn.
     if (command.kind === 'who') void runWho({ run: spawnOutput, answer: deps.answer }, command)
     if (command.kind === 'act') await runGroupCommand(deps, command)
+    return
+  }
+
+  // /md <url> (md-command.ts): answered before gate() by the one bridge that
+  // answers /who, and dropped by every other. Never delivered as chat.
+  const md: MdPlan = commandMessage ? planMd(mdPlanDeps, { ...commandMessage, message_id: ctx.message?.message_id }) : { kind: 'none' }
+  if (md.kind !== 'none') {
+    teeInbound(teeArgs, () => ({ action: 'drop' }))
+    // Not awaited: the page may take the whole bound, and updates are handled in turn.
+    if (md.kind === 'run' || md.kind === 'usage') void runMd(mdDeps, md)
     return
   }
 

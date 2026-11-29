@@ -43,6 +43,9 @@ store is not an expired link, and the target is rewritten for this host.
 Extended for BRIEF-bridge-stamps-the-responder-2026-11-29 with its Amendment 1
 (ids RS*): every post of Monty's in a group carries the one responder the
 bridge computes, and a reply from another bot is a would-refuse line, sent.
+Extended for BRIEF-bridge-md-command-2026-11-29 (ids MD*): /md <url> is
+answered by one bridge, from Monty only, for a web link only, as text up to
+4000 characters and as a document past that, in md-command.ts.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -1482,6 +1485,43 @@ REVERTS = [
      "    const p = spawn(FLEET_ANDON_BIN, argv, { stdio: 'ignore', detached: true })",
      "    const p = spawn('/usr/bin/true', argv, { stdio: 'ignore', detached: true })",
      'end to end: a deploy with a syntax error, then one missing an export, keeps the bridge sending as before and raises one P2; a good deploy resolves it'),
+    # BRIEF-bridge-md-command-2026-11-29 (ids MD*). Drill: md-command.test.ts.
+    ("MD1", "md answerer", "md-command.ts",
+     "  if (!his || deps.agent !== WHO_ANSWERER) return { kind: 'ignore' }\n",
+     "  if (!his) return { kind: 'ignore' }\n",
+     "md: a short page from Monty posts as plain text on the answerer alone, as a reply to his command, after a \U0001f440"),
+    ("MD2", "md length check", "md-command.ts",
+     "    if (r.rc === 0 && chars > 0 && chars <= MD_TEXT_MAX) {\n",
+     "    if (r.rc === 0 && chars > 0) {\n",
+     "md: a 6000-character page goes as a .md document named from its title, with the title and the character count as its caption"),
+    ("MD3", "md scheme check", "md-command.ts",
+     "  if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined\n",
+     "",
+     "md: /md with no link, a file: link, or anything but one web link posts the usage line and runs nothing"),
+    ("MD4", "md authority", "md-command.ts",
+     "  if (!his || deps.agent !== WHO_ANSWERER) return { kind: 'ignore' }\n",
+     "  if (deps.agent !== WHO_ANSWERER) return { kind: 'ignore' }\n",
+     "md: the same command from a bot or another user runs nothing on any bridge, and it is no command mid-sentence or in a DM"),
+    ("MD5", "md bound kills the group", "md-command.ts",
+     "        if (child.pid != null) process.kill(-child.pid, 'SIGKILL')\n",
+     "        if (child.pid != null) child.kill('SIGKILL')\n",
+     "md: a hung script is killed at the bound, its children with it, and posts the timeout line"),
+    ("MD6", "md wiring", "server.ts",
+     "    if (md.kind === 'run' || md.kind === 'usage') void runMd(mdDeps, md)\n",
+     "",
+     "md: the server plans it before the gate, drops it, and posts plain text with previews off"),
+    ("MD7", "md temp file removed", "md-command.ts",
+     "try { rmSync(dir, { recursive: true, force: true }) }",
+     "try { }",
+     "md: a 6000-character page goes as a .md document named from its title, with the title and the character count as its caption"),
+    ("MD8", "md first stderr line", "md-command.ts",
+     "  const why = firstLine(stderr) ?? `the extractor exited ${rc}`\n",
+     "  const why = stderr || `the extractor exited ${rc}`\n",
+     "md: a page the script cannot read posts one line with its first stderr line, and exit 2 says so"),
+    ("MD9", "md seen first", "md-command.ts",
+     "    ? (async () => deps.react(plan.chat_id, plan.message_id!))().catch(",
+     "    ? (async () => {})().catch(",
+     "md: a short page from Monty posts as plain text on the answerer alone, as a reply to his command, after a \U0001f440"),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)
