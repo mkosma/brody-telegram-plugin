@@ -40,6 +40,9 @@ D4b (a mention invites) are gone, and D5 proves the wake on a mention.
 Extended for BRIEF-bridge-reads-the-open-button-store-on-maxi-2026-11-29
 (ids OM*): the omf: tap reads the store on maxi from any host, an unreadable
 store is not an expired link, and the target is rewritten for this host.
+Extended for BRIEF-bridge-stamps-the-responder-2026-11-29 with its Amendment 1
+(ids RS*): every post of Monty's in a group carries the one responder the
+bridge computes, and a reply from another bot is a would-refuse line, sent.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -322,6 +325,55 @@ REVERTS = [
      "const omfStore = storePath(omfHost)",
      "const omfStore = '/Users/monty/.agents/_store/open-buttons.json'",
      "omf store: the server handler looks the id up through resolveTap, on the store for this host"),
+    # BRIEF-bridge-stamps-the-responder-2026-11-29 (Amendment 1: log-only)
+    ("RS1", "responder is the receiving bot", "responder.ts",
+     "return { responder: veraOpen(read.access, p.chat!, p.message?.message_thread_id, String(p.from!.id)) ? RESPONDER_AGENT : 'none-ruled', tagged: false }",
+     "return { responder: p.ownAgent, tagged: false }",
+     "responder: an untagged post in a topic where Vera is open is Vera on Vera's bridge and on Grady's"),
+    ("RS1e", "responder is the receiving bot (end to end)", "responder.ts",
+     "return { responder: veraOpen(read.access, p.chat!, p.message?.message_thread_id, String(p.from!.id)) ? RESPONDER_AGENT : 'none-ruled', tagged: false }",
+     "return { responder: p.ownAgent, tagged: false }",
+     "end to end: untagged in an open-Vera topic is responder=\"Vera\" on both bridges; Grady's answer and unrelated post are would-refuse lines that still send; Vera's logs nothing"),
+    ("RS2", "no would-refuse line from the reply tool", "server.ts",
+     "if (refuse) appendResponderLog(refuse)",
+     "void refuse",
+     "end to end: untagged in an open-Vera topic is responder=\"Vera\" on both bridges; Grady's answer and unrelated post are would-refuse lines that still send; Vera's logs nothing"),
+    ("RS3", "no would-refuse line ever", "responder.ts",
+     "  const post = posts.get(r.chat_id, r.thread)\n  if (!post || post.tagged) return undefined",
+     "  const post = posts.get(r.chat_id, r.thread)\n  if (true) return undefined",
+     "would-refuse: a non-responder's answer to an untagged post is one line naming bot, topic, message, responder and text"),
+    ("RS4", "unreadable reads as Vera", "responder.ts",
+     "if (!read.ok) return { responder: 'unknown', tagged: false, why: `Vera's access file could not be read: ${read.why}` }",
+     "if (!read.ok) return { responder: RESPONDER_AGENT, tagged: false }",
+     "responder: Vera's access unreadable is unknown, never Vera, and says why"),
+    ("RS4e", "unreadable reads as Vera (end to end)", "responder.ts",
+     "if (!read.ok) return { responder: 'unknown', tagged: false, why: `Vera's access file could not be read: ${read.why}` }",
+     "if (!read.ok) return { responder: RESPONDER_AGENT, tagged: false }",
+     "end to end: Vera's access file unreadable is responder=\"unknown\", logged as unknown, and the reply logs no would-refuse"),
+    ("RS5", "a tag is ignored", "responder.ts",
+     "if (tags.length > 0) return { responder: tags.join(','), tagged: true }",
+     "if (false) return { responder: tags.join(','), tagged: true }",
+     "responder: a post tagging @MK_GradyBot is Grady on every bridge"),
+    ("RS6", "a second read while one is out", "responder.ts",
+     "if (!inFlight) inFlight = readOnce().finally(() => { inFlight = undefined })\n    return inFlight",
+     "return readOnce()",
+     "vera access: a hung read is abandoned at the bound, and a second read while it is out shares it and spawns nothing"),
+    ("RS10", "a post the gate drops sets no responder", "server.ts",
+     "      topicPosts.note(ctx.chat.id,",
+     "      if (gate(ctx).action === 'deliver') topicPosts.note(ctx.chat.id,",
+     "end to end: a post the gate drops still sets its topic\'s responder: Grady absent from 43, Vera open, Grady\'s reply there is a would-refuse line, sent"),
+    ("RS7", "no responder on the event", "server.ts",
+     "        ...(responder ? { responder: responder.responder } : {}),\n",
+     "",
+     "end to end: a post tagging @MK_GradyBot is responder=\"Grady\", and Grady's reply logs nothing"),
+    ("RS8", "the responder's own reply is logged", "responder.ts",
+     "if (names.length === 0 || names.includes(r.agent)) return undefined",
+     "if (names.length === 0) return undefined",
+     "would-refuse: the responder's own reply is no line"),
+    ("RS9", "no instruction sentence", "server.ts",
+     "When responder names another agent, react 👀 and do not reply; send anything you know to that agent with `dispatch send`.",
+     "",
+     "server: the channel instructions tell an agent not to answer another agent's post"),
     # SPEC-on-call-agents-wake-and-sleep-2026-11-09, "The wake check"
     ("W1", "wake: exit 10", "wake-check.ts",
      "      if (v.action === 'deliver') {\n        if (dropsThisPage > 0) {",

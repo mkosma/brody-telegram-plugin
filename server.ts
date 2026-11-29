@@ -51,6 +51,7 @@ import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
 import { OwnSent, reactionIsOurs, notOursEntry } from './own-sent.ts'
 import { recordGroupAdmin } from './group-admin.ts'
 import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT_FALLBACK_OWNER, type OmfTapDeps, type TapLookupDeps } from './omf-tap.ts'
+import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
@@ -493,6 +494,8 @@ const mcp = new Server(
       '',
       'A post of Monty\'s that carries tagged="everyone" is one where he wrote @everyone in a topic you are present in. Treat it as a tag to you: under the fleet response rules each tagged bot owes him an answer.',
       '',
+      'Every post of Monty\'s in a group carries responder, the agent the fleet response rules say answers it, computed by the bridge: the tagged agent or agents (comma-separated), "everyone" for his @everyone, "Vera" for an untagged post in a topic where Vera is open, "none-ruled" for an untagged post where she is not, or "unknown" when the bridge could not tell. When responder names another agent, react 👀 and do not reply; send anything you know to that agent with `dispatch send`.',
+      '',
       ...(INBOUND_CONTEXT_CMD ? [
         'A post of Monty\'s may carry ctx_* attributes (for example ctx_monty_local, ctx_track, ctx_remaining). The bridge read them at the moment his post arrived: when he says "now", "this track" or "how long", that is the state he means, and it outranks any earlier note you hold. ctx="unknown" means the read failed; check for yourself before you act. The stamp is an input to your judgment and gates nothing.',
         '',
@@ -758,11 +761,21 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     // The outbound rules as they are on disk now: one stat when nothing changed.
     await outbound.fresh()
     switch (req.params.name) {
-      case 'reply':
+      case 'reply': {
+        // Amendment 1 of the responder brief: log-only. A reply the check
+        // would refuse writes one would-refuse line and is sent.
+        const refuse = wouldRefuse(topicPosts, {
+          agent: ACCESS_AGENT, bot: botUsername, chat_id: String(args.chat_id),
+          thread: args.message_thread_id != null ? Number(args.message_thread_id) : undefined,
+          reply_to: args.reply_to != null ? Number(args.reply_to) : undefined,
+          text: String(args.text ?? ''), now: Date.now(), ownMessage: (c, m) => ownSent.has(c, m),
+        })
+        if (refuse) appendResponderLog(refuse)
         return await runReply(
           { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }) },
           args,
         )
+      }
       case 'react':
         return await runReact({ api: bot.api, assertAllowedChat }, args)
       case 'download_attachment': {
@@ -933,6 +946,13 @@ const omfTapDeps: OmfTapDeps = {
 // Where an omf: id is looked up: maxi's store, from whichever host this
 // bridge runs on, read at launch from the hostname and never from the bot.
 const omfHost = hostname().split('.')[0]
+// The responder stamp (responder.ts): who answers each post of Monty's in a
+// group. Vera's access is read from this host as Vera's bridge reads it, by a
+// bounded subprocess at most one at a time; Vera's own bridge uses its own.
+const topicPosts = new TopicPosts()
+const readVeraAccess = ACCESS_AGENT === RESPONDER_AGENT
+  ? async () => ({ ok: true as const, access: { groups: loadAccess().groups } })
+  : veraAccessReader({ run: spawnOutput, path: veraAccessPath(omfHost) })
 const omfStore = storePath(omfHost)
 const omfLookupDeps: TapLookupDeps = {
   host: omfHost,
@@ -1554,6 +1574,22 @@ async function handleInbound(
   }
   if (huddle.kind === 'answer') void runHuddleAnswer(huddleDeps, huddle)
 
+  // Who answers this post (responder.ts), started before the gate so a post
+  // the gate drops still sets its topic's responder for the reply check.
+  const responding: Promise<ResponderResult | undefined> = responderFor({
+    from: ctx.from, chat: ctx.chat, message: ctx.message, allowFrom: loadAccess().allowFrom,
+    roster: readRoster(), ownAgent: ACCESS_AGENT, ownBot: botUsername, readVera: readVeraAccess,
+  }).then(r => {
+    if (r && ctx.chat && ctx.message?.message_id != null) {
+      topicPosts.note(ctx.chat.id, ctx.message.message_thread_id, { message_id: ctx.message.message_id, at: (ctx.message.date ?? 0) * 1000, responder: r.responder, tagged: r.tagged })
+      if (r.responder === 'unknown') {
+        process.stderr.write(`telegram channel: responder unknown for message ${ctx.message.message_id}: ${r.why}\n`)
+        appendResponderLog({ ts: new Date().toISOString(), kind: 'unknown', bot: botUsername || null, agent: ACCESS_AGENT, chat_id: String(ctx.chat.id), thread: ctx.message.message_thread_id ?? null, message_id: ctx.message.message_id, why: r.why })
+      }
+    }
+    return r
+  }, () => undefined)
+
   // A mention changes no presence: nothing between the plans above and the
   // gate writes access.json. The gate delivers the mentioning message, and
   // the event below says why (addressed).
@@ -1643,6 +1679,7 @@ async function handleInbound(
   const stamping = inboundContext(contextDeps, { from, ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString() })
   const imagePath = downloadImage ? await downloadImage() : undefined
   const stamp = await stamping
+  const responder = await responding
 
   // image_path goes in meta only — an in-content "[image attached — read: PATH]"
   // annotation is forgeable by any allowlisted sender typing that string.
@@ -1663,6 +1700,7 @@ async function handleInbound(
         ...(posted === 'halt' ? { command: 'halt' } : {}),
         ...(everyone ? { tagged: 'everyone' } : {}),
         ...(addressed ? { addressed } : {}),
+        ...(responder ? { responder: responder.responder } : {}),
         ...(imagePath ? { image_path: imagePath } : {}),
         ...(attachment ? {
           attachment_kind: attachment.kind,
