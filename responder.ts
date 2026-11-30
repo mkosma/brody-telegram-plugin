@@ -5,7 +5,8 @@
  *
  * Brief: agents/Grady/design/BRIEF-bridge-stamps-the-responder-2026-11-29,
  * with its Amendment 1 (the reply check is log-only), and
- * BRIEF-responder-stamp-the-one-open-bot-2026-11-30 (the one open bot).
+ * BRIEF-responder-stamp-the-one-open-bot-2026-11-30 (the one open bot), and
+ * BRIEF-topic-owners-record-for-the-responder-stamp-2026-11-30 (the owner).
  *
  * WHY. Every open bot receives an untagged post with nothing on the event that
  * says who answers it, so each agent decided from memory, in parallel, and
@@ -13,22 +14,37 @@
  * (FLEET.md) already says who: Vera, where she is open. Where she is excused,
  * Monty ruled on 2026-11-30 (FLEET 40 msg 5169, "88 yes", his yes to Vera's
  * 40 msg 4123): whichever agent the topic is open to treats an untagged post
- * as tagged to itself. Two open bots in one topic is not ruled.
+ * as tagged to itself. Two open bots in one topic is not ruled. In an agent's
+ * own topic, an untagged post is that agent's and Vera answers only when
+ * tagged (FLEET.md rule 2: 1088 msg 5214, his yes on 40 msg 5219); which
+ * topic is whose is the fleet's record, agents/topics/owners.json.
  *
  * THE VALUE. One of:
  *   - the tagged agent, or agents comma-separated in roster order, when the
  *     post tags any (a tag, a reply to that bot's message, or his name for
  *     it, read as group-gate.ts reads a mention);
  *   - `everyone` for his @everyone;
- *   - `Vera` when it tags nobody and Vera's bot is open in that topic (no
- *     other bot's access file is read);
+ *   - the topic's owner, when it tags nobody, the owners record names an
+ *     owner for that topic, and the owner's bot is open there (not open: the
+ *     owner never receives the post, so the rules below decide);
+ *   - `Vera` when it tags nobody, no open owner took it, and Vera's bot is
+ *     open in that topic (no other bot's access file is read, beyond the
+ *     owner's);
  *   - the one agent open there, when it tags nobody, Vera is not open, and
  *     exactly one other roster bot is open in that topic (the 11-30 ruling);
  *   - `none-ruled` when it tags nobody, Vera is not open, and two or more
  *     other roster bots are open there (not ruled), or none is;
- *   - `unknown` when any access file it needed could not be read, or when the
- *     roster could not be read and nothing tagged was found. Never a name on
- *     doubt.
+ *   - `unknown` when any access file it needed could not be read, when the
+ *     owners record could not be read or names an owner off the roster, or
+ *     when the roster could not be read and nothing tagged was found. Never a
+ *     name on doubt.
+ *
+ * THE OWNERS RECORD. ~/dev/agents/agents/topics/owners.json on this host
+ * (RESPONDER_OWNERS_FILE overrides; RESPONDER_OWNERS_CHECKOUT names the
+ * checkout it lives in), read for every untagged post by the same bounded,
+ * one-at-a-time subprocess the access files use. Absent from a present
+ * checkout (a checkout from before the record) is no owners; any other
+ * failure, a missing checkout included, is `unknown`, never "no owners".
  *
  * THE SAME ON EVERY BOT. The value depends on the post, the roster and the
  * roster bots' access files, never on the receiving bot's own presence or
@@ -108,7 +124,6 @@ export type VeraRead = AccessRead
  * never rejects.
  */
 export function accessReader(deps: { run: OutputRunner; path: string; timeoutMs?: number }) {
-  let inFlight: Promise<AccessRead> | undefined
   const readOnce = async (): Promise<AccessRead> => {
     let r: { rc: number; stdout: string; stderr: string }
     try {
@@ -126,12 +141,18 @@ export function accessReader(deps: { run: OutputRunner; path: string; timeoutMs?
       return { ok: false, why: e instanceof Error ? e.message : String(e) }
     }
   }
-  return (): Promise<AccessRead> => {
+  return oneAtATime(readOnce)
+}
+export const veraAccessReader = accessReader
+
+/** One read out at a time: a read asked for while one is out shares it and its answer. */
+function oneAtATime<T>(readOnce: () => Promise<T>): () => Promise<T> {
+  let inFlight: Promise<T> | undefined
+  return (): Promise<T> => {
     if (!inFlight) inFlight = readOnce().finally(() => { inFlight = undefined })
     return inFlight
   }
 }
-export const veraAccessReader = accessReader
 
 /**
  * One accessReader per roster bot, each at its accessPath for this host,
@@ -153,6 +174,76 @@ let defaultReaders: ((agent: string) => Promise<AccessRead>) | undefined
 /** The readers a bridge uses when its caller passes none: this host's paths, the real runner. */
 function defaultReadAccess(): (agent: string) => Promise<AccessRead> {
   return defaultReaders ??= accessReaders({ run: spawnOutput, host: hostname().split('.')[0] })
+}
+
+/** The owners record: the forum it describes and each listed topic's owner, by thread key. */
+export type Owners = { chat_id: string; owners: Record<string, string> }
+export type OwnersRead = { ok: true; record: Owners } | { ok: false; why: string }
+export const NO_OWNERS: Owners = { chat_id: '', owners: {} }
+
+/** The owners record and the checkout it lives in, as this host addresses them. */
+export function ownersPath(env: Record<string, string | undefined> = process.env, home: string = homedir()): { file: string; checkout: string } {
+  const file = env.RESPONDER_OWNERS_FILE
+  if (file) return { file, checkout: env.RESPONDER_OWNERS_CHECKOUT || dirname(file) }
+  const checkout = env.RESPONDER_OWNERS_CHECKOUT || join(home, 'dev', 'agents')
+  return { file: join(checkout, 'agents', 'topics', 'owners.json'), checkout }
+}
+
+/** Exit 3: the file is absent and the checkout is there (no owners). Anything else nonzero is a failed read. */
+const OWNERS_ABSENT_RC = 3
+const OWNERS_SH = `if [ -e "$1" ]; then exec /bin/cat -- "$1"; fi; if [ -e "$2/.git" ]; then exit ${OWNERS_ABSENT_RC}; fi; echo "no checkout at $2" >&2; exit 1`
+
+/** The record's text, parsed. A file that is not the record's shape is a failed read, not "no owners". */
+export function parseOwners(text: string): OwnersRead {
+  let d: unknown
+  try {
+    d = JSON.parse(text)
+  } catch (e) {
+    return { ok: false, why: e instanceof Error ? e.message : String(e) }
+  }
+  if (d === null || typeof d !== 'object' || Array.isArray(d)) return { ok: false, why: 'it is not a JSON object' }
+  const { chat_id, topics } = d as { chat_id?: unknown; topics?: unknown }
+  if (typeof chat_id !== 'string' || !chat_id) return { ok: false, why: 'it has no chat_id' }
+  if (topics === null || typeof topics !== 'object' || Array.isArray(topics)) return { ok: false, why: 'its topics is not an object' }
+  const owners: Record<string, string> = {}
+  for (const [thread, row] of Object.entries(topics as Record<string, unknown>)) {
+    const owner = (row as { owner?: unknown } | null)?.owner
+    if (owner === undefined || owner === null || owner === '') continue
+    if (typeof owner !== 'string') return { ok: false, why: `topic ${thread}'s owner is not a name` }
+    owners[thread] = owner
+  }
+  return { ok: true, record: { chat_id, owners } }
+}
+
+/**
+ * Reads the owners record by a bounded subprocess, at most one at a time, as
+ * accessReader reads an access file. Resolves, never rejects.
+ */
+export function ownersReader(deps: { run: OutputRunner; file: string; checkout: string; timeoutMs?: number }) {
+  const readOnce = async (): Promise<OwnersRead> => {
+    let r: { rc: number; stdout: string; stderr: string }
+    try {
+      r = await deps.run(['/bin/sh', '-c', OWNERS_SH, 'owners', deps.file, deps.checkout], deps.timeoutMs ?? ACCESS_TIMEOUT_MS, 1 << 20)
+    } catch (e) {
+      r = { rc: 127, stdout: '', stderr: String(e) }
+    }
+    if (r.rc === OWNERS_ABSENT_RC) return { ok: true, record: NO_OWNERS }
+    if (r.rc !== 0) return { ok: false, why: r.rc === 124 ? 'timed out' : `read exited ${r.rc}: ${r.stderr.trim().split('\n')[0] ?? ''}` }
+    return parseOwners(r.stdout)
+  }
+  return oneAtATime(readOnce)
+}
+
+let defaultOwners: (() => Promise<OwnersRead>) | undefined
+/** The owners reader a bridge uses when its caller passes none: this host's checkout, the real runner. */
+function defaultReadOwners(): () => Promise<OwnersRead> {
+  return defaultOwners ??= ownersReader({ run: spawnOutput, ...ownersPath() })
+}
+
+/** The owner the record names for this topic of this chat, if any. General is `general`. */
+export function ownerOf(record: Owners, chat_id: number | string, threadId: number | undefined): string | undefined {
+  if (String(chat_id) !== record.chat_id) return undefined
+  return record.owners[threadKey(threadId)]
 }
 
 /** Is this bot open (hears every post) in this topic, by its access, decided as its gate decides it? */
@@ -222,6 +313,12 @@ export type ResponderInput = {
    * accessReaders with the real runner.
    */
   readAccess?: (agent: string) => Promise<AccessRead>
+  /**
+   * The topic owners record, read now. Called only for a post that tags
+   * nobody. Absent: this host's checkout, read by ownersReader with the real
+   * runner.
+   */
+  readOwners?: () => Promise<OwnersRead>
 }
 
 export type ResponderResult = {
@@ -241,7 +338,7 @@ export async function responderFor(p: ResponderInput): Promise<ResponderResult |
   const tags = taggedAgents(p)
   if (tags.length > 0) return { responder: tags.join(','), tagged: true }
   if (!p.roster) return { responder: 'unknown', tagged: false, why: 'the roster ($FLEET_HANDOFF_AGENTS) could not be read' }
-  const settle = async (read: () => Promise<AccessRead>): Promise<AccessRead> => {
+  const settle = async <T,>(read: () => Promise<T | { ok: false; why: string }>): Promise<T | { ok: false; why: string }> => {
     try {
       return await read()
     } catch (e) {
@@ -250,14 +347,26 @@ export async function responderFor(p: ResponderInput): Promise<ResponderResult |
   }
   const thread = p.message?.message_thread_id
   const sender = String(p.from!.id)
-  const read = await settle(p.readVera)
+  const readAccess = p.readAccess ?? defaultReadAccess()
+
+  // The topic's owner, when its bot is open here (FLEET.md rule 2, 1088 msg 5214).
+  const owners = await settle<OwnersRead>(p.readOwners ?? defaultReadOwners())
+  if (!owners.ok) return { responder: 'unknown', tagged: false, why: `the topic owners record could not be read: ${owners.why}` }
+  const owner = ownerOf(owners.record, p.chat!.id, thread)
+  if (owner) {
+    if (!p.roster.includes(owner)) return { responder: 'unknown', tagged: false, why: `the topic owners record names ${owner}, who is not on the roster` }
+    const ownerRead = await settle<AccessRead>(owner === RESPONDER_AGENT ? p.readVera : () => readAccess(owner))
+    if (!ownerRead.ok) return { responder: 'unknown', tagged: false, why: `${owner}'s access file could not be read: ${ownerRead.why}` }
+    if (botOpen(ownerRead.access, p.chat!, thread, sender)) return { responder: owner, tagged: false }
+  }
+
+  const read = await settle<AccessRead>(p.readVera)
   if (!read.ok) return { responder: 'unknown', tagged: false, why: `Vera's access file could not be read: ${read.why}` }
   if (botOpen(read.access, p.chat!, thread, sender)) return { responder: RESPONDER_AGENT, tagged: false }
 
   // Vera is not open here: the one roster bot open here answers (40 msg 5169).
   const others = p.roster.filter(a => a !== RESPONDER_AGENT)
-  const readAccess = p.readAccess ?? defaultReadAccess()
-  const reads = await Promise.all(others.map(a => settle(() => readAccess(a))))
+  const reads = await Promise.all(others.map(a => settle<AccessRead>(() => readAccess(a))))
   const unreadable = others.flatMap((a, i) => { const r = reads[i]; return r.ok ? [] : [`${a}'s access file could not be read: ${r.why}`] })
   if (unreadable.length > 0) return { responder: 'unknown', tagged: false, why: unreadable.join('; ') }
   const open = others.filter((_, i) => { const r = reads[i]; return r.ok && botOpen(r.access, p.chat!, thread, sender) })

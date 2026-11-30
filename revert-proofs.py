@@ -56,6 +56,10 @@ in the message.
 Extended for BRIEF-responder-stamp-the-one-open-bot-2026-11-30 (ids RS11-RS14):
 where Vera is excused, the one roster bot open there is the responder, two or
 none is none-ruled, and any unreadable access file is unknown, never a guess.
+Extended for BRIEF-topic-owners-record-for-the-responder-stamp-2026-11-30 (ids
+RS15-RS21): an untagged post in a topic the owners record gives to an agent
+whose bot is open there is that agent's; the owner not open falls through; an
+unreadable record is unknown, never "no owners"; its read is bounded and shared.
 Extended for BRIEF-bridge-refuses-a-markdown-link-sent-as-plain-text-2026-11-30
 (ids PT*): reply and edit_message refuse a markdown link in a plain-text text,
 outside code, and send nothing; markdownv2 is not checked, in
@@ -412,6 +416,39 @@ REVERTS = [
      "path: accessPath(agent, deps.host, deps.env), timeoutMs: deps.timeoutMs })",
      "path: accessPath(agent, deps.host, deps.env), timeoutMs: 60_000 })",
      "responder: a hung read of one bot's file is bounded, and is unknown"),
+    # BRIEF-topic-owners-record-for-the-responder-stamp-2026-11-30
+    ("RS15", "no owner branch", "responder.ts",
+     "    if (botOpen(ownerRead.access, p.chat!, thread, sender)) return { responder: owner, tagged: false }\n",
+     "",
+     "owner: an owned topic with four bots open is the owner (the 1087 shape)"),
+    ("RS15e", "no owner branch (end to end)", "responder.ts",
+     "    if (botOpen(ownerRead.access, p.chat!, thread, sender)) return { responder: owner, tagged: false }\n",
+     "",
+     "end to end: one untagged post in Brody's own topic with Vera, Brody, Werner and Taiichi open is responder=\"Brody\" on Brody's bridge and on Werner's; Werner's answer is a would-refuse line naming Brody, sent"),
+    ("RS16", "the owner taken when not open", "responder.ts",
+     "    if (botOpen(ownerRead.access, p.chat!, thread, sender)) return { responder: owner, tagged: false }",
+     "    return { responder: owner, tagged: false }",
+     "owner: the owner not open there falls through to Vera, and where she is excused to the one open bot"),
+    ("RS17", "an unreadable record reads as no owners", "responder.ts",
+     "if (!owners.ok) return { responder: 'unknown', tagged: false, why: `the topic owners record could not be read: ${owners.why}` }\n  const owner = ownerOf(owners.record, p.chat!.id, thread)",
+     "const owner = owners.ok ? ownerOf(owners.record, p.chat!.id, thread) : undefined",
+     "owner: the record unreadable is unknown, never a guess and never \"no owners\", and says why"),
+    ("RS18", "a missing checkout reads as absent", "responder.ts",
+     "fi; if [ -e \"$2/.git\" ]; then exit ${OWNERS_ABSENT_RC}; fi; echo",
+     "fi; exit ${OWNERS_ABSENT_RC}; echo",
+     "owners record: absent from a present checkout is no owners; a missing checkout or a bad file is unreadable"),
+    ("RS19", "the owners read unbounded", "responder.ts",
+     "'owners', deps.file, deps.checkout], deps.timeoutMs ?? ACCESS_TIMEOUT_MS,",
+     "'owners', deps.file, deps.checkout], 60_000,",
+     "owners record: a hung read is bounded and is unknown; a second read while it is out shares it"),
+    ("RS20", "an owners read per post", "responder.ts",
+     "  return oneAtATime(readOnce)\n}\n\nlet defaultOwners",
+     "  return readOnce\n}\n\nlet defaultOwners",
+     "owners record: a hung read is bounded and is unknown; a second read while it is out shares it"),
+    ("RS21", "no owner in the instructions", "server.ts",
+     "the topic\\'s owner for an untagged post in a topic the fleet\\'s owners record gives to an agent whose bot is open there, ",
+     "",
+     "server: the channel instructions name the topic's owner as the responder of an untagged post there"),
     # SPEC-on-call-agents-wake-and-sleep-2026-11-09, "The wake check"
     ("W1", "wake: exit 10", "wake-check.ts",
      "      if (v.action === 'deliver') {\n        if (dropsThisPage > 0) {",

@@ -1,16 +1,18 @@
 import { test, expect, afterAll } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import {
   responderFor, taggedAgents, botOpen, veraAccessPath, veraAccessReader, wouldRefuse, namesAgents,
   appendResponderLog, TopicPosts, WOULD_REFUSE_WINDOW_MS, accessPath, accessReaders,
-  type VeraAccess, type VeraRead, type BotAccess, type AccessRead,
+  ownersReader, ownersPath, parseOwners, ownerOf, NO_OWNERS,
+  type VeraAccess, type VeraRead, type BotAccess, type AccessRead, type OwnersRead,
 } from './responder.ts'
 import { spawnOutput } from './invite-excuse.ts'
 
 // BRIEF-bridge-stamps-the-responder-2026-11-29, with Amendment 1 (log-only),
-// and BRIEF-responder-stamp-the-one-open-bot-2026-11-30.
+// BRIEF-responder-stamp-the-one-open-bot-2026-11-30, and
+// BRIEF-topic-owners-record-for-the-responder-stamp-2026-11-30.
 
 const GROUP = '-1004286764447'
 const MONTY = 111
@@ -34,6 +36,11 @@ const others = (open: Record<string, BotAccess | 'unreadable'> = {}) => async (a
   return { ok: true, access: a ?? { groups: {} } }
 }
 
+/** No topic has an owner: the record as it reads before any row. */
+const noOwners = async (): Promise<OwnersRead> => ({ ok: true, record: NO_OWNERS })
+/** A record giving these threads of GROUP to these agents. */
+const ownedBy = (rows: Record<string, string>) => async (): Promise<OwnersRead> => ({ ok: true, record: { chat_id: GROUP, owners: rows } })
+
 const mention = (text: string, name: string) => {
   const at = text.indexOf(`@${name}`)
   return [{ type: 'mention', offset: at, length: name.length + 1 }]
@@ -42,7 +49,7 @@ const mention = (text: string, name: string) => {
 function input(agent: string, message: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return {
     from: monty, chat: FORUM, message: message as never, allowFrom: [String(MONTY)],
-    roster: ROSTER, ownAgent: agent, ownBot: `MK_${agent}Bot`, readVera: veraOk, readAccess: others(), ...extra,
+    roster: ROSTER, ownAgent: agent, ownBot: `MK_${agent}Bot`, readVera: veraOk, readAccess: others(), readOwners: noOwners, ...extra,
   }
 }
 
@@ -232,6 +239,127 @@ test('botOpen: decided as the bot\'s gate decides, by thread entry in a forum', 
   expect(botOpen(gated, FORUM, 40, String(MONTY))).toBe(false)
 })
 
+// --- an agent's own topic: the owners record (FLEET.md rule 2, 1088 msg 5214) -------
+
+test('owner: an owned topic with the owner and Vera open is the owner, on every bridge', async () => {
+  // Vera is open in 40 (VERA); 40 is given to Brody, whose bot is open there too.
+  const msg = { message_id: 30, message_thread_id: 40, text: 'add Julian to the list' }
+  const extra = { readOwners: ownedBy({ '40': 'Brody' }), readAccess: others({ Brody: openIn('40') }) }
+  for (const a of ['Vera', 'Brody', 'Grady', 'Page']) expect(await responderFor(input(a, msg, extra))).toEqual({ responder: 'Brody', tagged: false })
+})
+
+test('owner: an owned topic with four bots open is the owner (the 1087 shape)', async () => {
+  // Vera, Brody, Werner and Taiichi all open in 43; Brody owns it.
+  const readAccess = others({ Brody: openIn('43'), Werner: openIn('43'), Taiichi: openIn('43') })
+  const r = await responderFor(input('Werner', { message_id: 31, message_thread_id: 43, text: 'x' }, { readOwners: ownedBy({ '43': 'Brody' }), readAccess }))
+  expect(r).toEqual({ responder: 'Brody', tagged: false })
+})
+
+test('owner: the owner not open there falls through to Vera, and where she is excused to the one open bot', async () => {
+  // Brody owns 40 but is closed there: he never receives it, so Vera.
+  expect(await responderFor(input('Grady', { message_id: 32, message_thread_id: 40, text: 'x' }, { readOwners: ownedBy({ '40': 'Brody' }) })))
+    .toEqual({ responder: 'Vera', tagged: false })
+  // Brody owns 41 (Vera excused) but is closed there; Maya is the one open bot.
+  expect(await responderFor(input('Grady', { message_id: 33, message_thread_id: 41, text: 'x' }, { readOwners: ownedBy({ '41': 'Brody' }), readAccess: others({ Maya: openIn('41') }) })))
+    .toEqual({ responder: 'Maya', tagged: false })
+})
+
+test('owner: a tag still wins in an owned topic; an owned topic of another chat, or General, has no owner', async () => {
+  const text = '@MK_GradyBot your view?'
+  const extra = { readOwners: ownedBy({ '40': 'Brody' }), readAccess: others({ Brody: openIn('40') }) }
+  expect(await responderFor(input('Brody', { message_id: 34, message_thread_id: 40, text, entities: mention(text, 'MK_GradyBot') }, extra))).toEqual({ responder: 'Grady', tagged: true })
+  const otherChat = { id: -100999, type: 'supergroup', is_forum: true }
+  const vOther: VeraAccess = { groups: { '-100999': { requireMention: false, allowFrom: [], threads: { '40': { requireMention: false } } } } }
+  expect((await responderFor(input('Grady', { message_id: 35, message_thread_id: 40, text: 'x' }, { ...extra, chat: otherChat, readVera: async () => ({ ok: true, access: vOther }) })))?.responder).toBe('Vera')
+  expect(ownerOf({ chat_id: GROUP, owners: { '40': 'Brody' } }, Number(GROUP), undefined)).toBeUndefined()
+  expect(ownerOf({ chat_id: GROUP, owners: { general: 'Page' } }, GROUP, undefined)).toBe('Page')
+})
+
+test('owner: an unowned topic behaves as before the record: Vera where open, the one open bot where not, and reads only the record and Vera first', async () => {
+  const asked: string[] = []
+  const readAccess = async (a: string) => { asked.push(a); return others({ Brody: openIn('40', '41') })(a) }
+  const readOwners = ownedBy({ '1088': 'Brody' })
+  expect(await responderFor(input('Grady', { message_id: 36, message_thread_id: 40, text: 'x' }, { readOwners, readAccess }))).toEqual({ responder: 'Vera', tagged: false })
+  expect(asked).toEqual([])
+  expect((await responderFor(input('Grady', { message_id: 37, message_thread_id: 41, text: 'x' }, { readOwners, readAccess })))?.responder).toBe('Brody')
+  expect((await responderFor(input('Grady', { message_id: 38, message_thread_id: 42, text: 'x' }, { readOwners })))?.responder).toBe('none-ruled')
+})
+
+test('owner: the record unreadable is unknown, never a guess and never "no owners", and says why', async () => {
+  for (const readOwners of [
+    async (): Promise<OwnersRead> => ({ ok: false, why: 'timed out' }),
+    async (): Promise<OwnersRead> => { throw new Error('boom') },
+  ]) {
+    const r = await responderFor(input('Grady', { message_id: 39, message_thread_id: 40, text: 'x' }, { readOwners }))
+    expect(r?.responder).toBe('unknown')
+    expect(r?.why).toContain('the topic owners record could not be read')
+  }
+  // An owner off the roster, and the owner's own access unreadable, are unknown too.
+  const offRoster = await responderFor(input('Grady', { message_id: 40, message_thread_id: 40, text: 'x' }, { readOwners: ownedBy({ '40': 'Brodie' }) }))
+  expect(offRoster?.responder).toBe('unknown')
+  expect(offRoster?.why).toContain('Brodie, who is not on the roster')
+  const ownerBad = await responderFor(input('Grady', { message_id: 41, message_thread_id: 40, text: 'x' }, { readOwners: ownedBy({ '40': 'Brody' }), readAccess: others({ Brody: 'unreadable' }) }))
+  expect(ownerBad?.responder).toBe('unknown')
+  expect(ownerBad?.why).toContain("Brody's access file could not be read")
+  // A post that tags somebody never reads the record.
+  let reads = 0
+  await responderFor(input('Grady', { message_id: 42, message_thread_id: 40, text: 'hey @grady' }, { readOwners: async () => { reads++; return noOwners() } }))
+  expect(reads).toBe(0)
+})
+
+test('owners record: parsed for chat and owners; a file not in the record\'s shape is unreadable', () => {
+  expect(parseOwners(JSON.stringify({ chat_id: GROUP, topics: { '503': { name: 'Page', owner: 'Page' }, '40': { name: 'Fleet setup' } } })))
+    .toEqual({ ok: true, record: { chat_id: GROUP, owners: { '503': 'Page' } } })
+  for (const bad of ['{not json', '[]', '{"topics":{}}', JSON.stringify({ chat_id: GROUP, topics: [] }), JSON.stringify({ chat_id: GROUP, topics: { '1': { owner: 7 } } })]) expect(parseOwners(bad).ok).toBe(false)
+})
+
+test('owners record: the checkout\'s file by default, the override over it', () => {
+  expect(ownersPath({}, '/Users/monty')).toEqual({ file: '/Users/monty/dev/agents/agents/topics/owners.json', checkout: '/Users/monty/dev/agents' })
+  expect(ownersPath({ RESPONDER_OWNERS_FILE: '/x/o.json' }, '/Users/monty')).toEqual({ file: '/x/o.json', checkout: '/x' })
+  expect(ownersPath({ RESPONDER_OWNERS_FILE: '/x/o.json', RESPONDER_OWNERS_CHECKOUT: '/y' }, '/Users/monty')).toEqual({ file: '/x/o.json', checkout: '/y' })
+})
+
+test('owners record: absent from a present checkout is no owners; a missing checkout or a bad file is unreadable', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'responder-owners-'))
+  const checkout = join(dir, 'agents-repo')
+  mkdirSync(join(checkout, '.git'), { recursive: true })
+  const file = join(checkout, 'agents', 'topics', 'owners.json')
+  expect(await ownersReader({ run: spawnOutput, file, checkout })()).toEqual({ ok: true, record: NO_OWNERS })
+  const gone = await ownersReader({ run: spawnOutput, file: join(dir, 'nope', 'owners.json'), checkout: join(dir, 'nope') })()
+  expect(gone.ok).toBe(false)
+  if (!gone.ok) expect(gone.why).toContain('no checkout at')
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, '{not json')
+  expect((await ownersReader({ run: spawnOutput, file, checkout })()).ok).toBe(false)
+  writeFileSync(file, JSON.stringify({ chat_id: GROUP, topics: { '1088': { owner: 'Brody' } } }))
+  expect(await ownersReader({ run: spawnOutput, file, checkout })()).toEqual({ ok: true, record: { chat_id: GROUP, owners: { '1088': 'Brody' } } })
+  // Unreadable by permission is a failed read, not absent.
+  chmodSync(file, 0o000)
+  expect((await ownersReader({ run: spawnOutput, file, checkout })()).ok).toBe(false)
+  chmodSync(file, 0o644)
+})
+
+test('owners record: a hung read is bounded and is unknown; a second read while it is out shares it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'responder-owners-'))
+  mkdirSync(join(dir, '.git'))
+  const fifo = join(dir, 'owners.json')
+  expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+  const readOwners = ownersReader({ run: spawnOutput, file: fifo, checkout: dir, timeoutMs: 200 })
+  const started = Date.now()
+  const [r, again] = await Promise.all([
+    responderFor(input('Grady', { message_id: 43, message_thread_id: 40, text: 'x' }, { readOwners })),
+    responderFor(input('Brody', { message_id: 43, message_thread_id: 40, text: 'x' }, { readOwners })),
+  ])
+  expect(Date.now() - started).toBeLessThan(1500)
+  expect(r).toEqual({ responder: 'unknown', tagged: false, why: 'the topic owners record could not be read: timed out' })
+  expect(again).toEqual(r)
+  let spawned = 0
+  const run = () => { spawned++; return new Promise<{ rc: number; stdout: string; stderr: string }>(() => {}) }
+  const shared = ownersReader({ run, file: '/x', checkout: '/y' })
+  void shared(); void shared()
+  expect(spawned).toBe(1)
+})
+
 // --- reading Vera's access file ---------------------------------------------------
 
 test('vera access path: $MAXI\'s tree, local on maxi, the mount on mini, and the override over both', () => {
@@ -367,6 +495,10 @@ test('responder log: never a .jsonl in the post log dir, which tail-fleet-posts 
 
 const serverSrc = () => readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
 
+test('server: the channel instructions name the topic\'s owner as the responder of an untagged post there', () => {
+  expect(serverSrc()).toContain("the topic\\'s owner for an untagged post in a topic the fleet\\'s owners record gives to an agent whose bot is open there")
+})
+
 test('server: the channel instructions tell an agent not to answer another agent\'s post', () => {
   expect(serverSrc()).toContain('When responder names another agent, react 👀 and do not reply; send anything you know to that agent with `dispatch send`.')
 })
@@ -434,9 +566,11 @@ const script = (file: string, body: string) => { writeFileSync(file, `#!/bin/sh\
  * 41 by default). Every other roster bot's access file is written in this
  * home from `open` (closed everywhere when it names none), and this bridge's
  * own is its state file, so two bridges given one `open` see one set of
- * files. Vera's is VERA, unless `veraAccess` says otherwise.
+ * files. Vera's is VERA, unless `veraAccess` says otherwise. The topic owners
+ * record gives GROUP's threads to the agents `owners` names (none by default),
+ * in a checkout of its own in this home.
  */
-function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string) => string, open: Record<string, string[]> = {}) {
+function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string) => string, open: Record<string, string[]> = {}, owners: Record<string, string> = {}) {
   const home = mkdtempSync(join(tmpdir(), 'responder-e2e-'))
   const state = join(home, `telegram-${agent.toLowerCase()}`)
   mkdirSync(state)
@@ -455,6 +589,10 @@ function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string)
     if (a !== agent) writeFileSync(f, JSON.stringify({ dmPolicy: 'allowlist', allowFrom: [String(MONTY)], groups: open[a] ? openIn(...open[a]).groups : {} }))
     peerAccess[`RESPONDER_${a.toUpperCase()}_ACCESS`] = f
   }
+  const checkout = join(home, 'agents-checkout')
+  mkdirSync(join(checkout, '.git'), { recursive: true })
+  const ownersFile = join(checkout, 'owners.json')
+  writeFileSync(ownersFile, JSON.stringify({ chat_id: GROUP, topics: Object.fromEntries(Object.entries(owners).map(([t, o]) => [t, { name: `topic ${t}`, owner: o }])) }))
   script(join(home, 'bin', 'monty-reactions'), 'cat > /dev/null')
   script(join(home, 'bin', 'fleet-andon'), 'echo \'{"found":false}\'')
   script(join(home, 'bin', 'dispatch'), 'cat > /dev/null')
@@ -477,6 +615,8 @@ function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string)
       FLEET_HANDOFF_AGENTS: ROSTER.join(' '),
       ...peerAccess,
       RESPONDER_VERA_ACCESS: veraAccess ? veraAccess(home) : veraFile,
+      RESPONDER_OWNERS_FILE: ownersFile,
+      RESPONDER_OWNERS_CHECKOUT: checkout,
       TELEGRAM_RESPONDER_LOG: log,
     },
     stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
@@ -621,4 +761,28 @@ test('end to end: a post the gate drops still sets its topic\'s responder: Grady
   expect(stub.sent.map(s => s.text)).toEqual(['Good.'])
   expect(grady.log().map(l => [l.kind, l.thread, l.message_id, l.responder])).toEqual([['would-refuse', '43', 5003, 'Vera']])
   grady.kill()
+}, 30_000)
+
+test('end to end: one untagged post in Brody\'s own topic with Vera, Brody, Werner and Taiichi open is responder="Brody" on Brody\'s bridge and on Werner\'s; Werner\'s answer is a would-refuse line naming Brody, sent', async () => {
+  // Vera is open in 43 (VERA); the record gives 43 to Brody.
+  const open = { Brody: ['43'], Werner: ['43'], Taiichi: ['43'] }
+  const owners = { '43': 'Brody' }
+  const bStub = startStub('MK_BrodyBot')
+  const wStub = startStub('MK_WernerBot')
+  const brody = startBridge('Brody', bStub.url, undefined, open, owners)
+  const werner = startBridge('Werner', wStub.url, undefined, open, owners)
+  await Promise.all([brody.start(), werner.start()])
+
+  bStub.post(5214, 43, 'add Julian as a potential client')
+  wStub.post(5214, 43, 'add Julian as a potential client')
+  expect((await brody.event(5214)).responder).toBe('Brody')
+  expect((await werner.event(5214)).responder).toBe('Brody')
+
+  expect((await werner.reply({ text: 'Noted.', message_thread_id: 43 })).isError).toBeFalsy()
+  expect((await brody.reply({ text: 'Added.', message_thread_id: 43 })).isError).toBeFalsy()
+  expect(wStub.sent.map(s => s.text)).toEqual(['Noted.'])
+  expect(bStub.sent.map(s => s.text)).toEqual(['Added.'])
+  expect(werner.log().map(l => [l.kind, l.thread, l.message_id, l.responder])).toEqual([['would-refuse', '43', 5214, 'Brody']])
+  expect(brody.log()).toEqual([])
+  brody.kill(); werner.kill()
 }, 30_000)
