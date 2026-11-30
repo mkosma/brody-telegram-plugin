@@ -3,12 +3,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
-  responderFor, taggedAgents, veraOpen, veraAccessPath, veraAccessReader, wouldRefuse, namesAgents,
-  appendResponderLog, TopicPosts, WOULD_REFUSE_WINDOW_MS, type VeraAccess, type VeraRead,
+  responderFor, taggedAgents, botOpen, veraAccessPath, veraAccessReader, wouldRefuse, namesAgents,
+  appendResponderLog, TopicPosts, WOULD_REFUSE_WINDOW_MS, accessPath, accessReaders,
+  type VeraAccess, type VeraRead, type BotAccess, type AccessRead,
 } from './responder.ts'
 import { spawnOutput } from './invite-excuse.ts'
 
-// BRIEF-bridge-stamps-the-responder-2026-11-29, with Amendment 1 (log-only).
+// BRIEF-bridge-stamps-the-responder-2026-11-29, with Amendment 1 (log-only),
+// and BRIEF-responder-stamp-the-one-open-bot-2026-11-30.
 
 const GROUP = '-1004286764447'
 const MONTY = 111
@@ -21,6 +23,17 @@ const VERA: VeraAccess = { groups: { [GROUP]: { requireMention: false, allowFrom
 const veraOk = async (): Promise<VeraRead> => ({ ok: true, access: VERA })
 const veraBad = async (): Promise<VeraRead> => ({ ok: false, why: 'timed out' })
 
+/** An access whose bot is open in these threads of GROUP and in no other. */
+const openIn = (...threads: string[]): BotAccess => ({
+  groups: { [GROUP]: { requireMention: false, allowFrom: [], threads: Object.fromEntries(threads.map(t => [t, { requireMention: false }])) } },
+})
+/** The other roster bots' access, every one closed everywhere unless `open` says otherwise. */
+const others = (open: Record<string, BotAccess | 'unreadable'> = {}) => async (agent: string): Promise<AccessRead> => {
+  const a = open[agent]
+  if (a === 'unreadable') return { ok: false, why: 'timed out' }
+  return { ok: true, access: a ?? { groups: {} } }
+}
+
 const mention = (text: string, name: string) => {
   const at = text.indexOf(`@${name}`)
   return [{ type: 'mention', offset: at, length: name.length + 1 }]
@@ -29,7 +42,7 @@ const mention = (text: string, name: string) => {
 function input(agent: string, message: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return {
     from: monty, chat: FORUM, message: message as never, allowFrom: [String(MONTY)],
-    roster: ROSTER, ownAgent: agent, ownBot: `MK_${agent}Bot`, readVera: veraOk, ...extra,
+    roster: ROSTER, ownAgent: agent, ownBot: `MK_${agent}Bot`, readVera: veraOk, readAccess: others(), ...extra,
   }
 }
 
@@ -64,6 +77,109 @@ test('responder: two tagged agents are both named, in roster order', async () =>
 test('responder: his @everyone is everyone', async () => {
   const msg = { message_id: 6, message_thread_id: 40, text: 'hi @everyone' }
   expect(await responderFor(input('Grady', msg))).toEqual({ responder: 'everyone', tagged: true })
+})
+
+// --- where Vera is excused: the one open bot (40 msg 5169) -------------------------
+
+test('responder: an untagged post in an excused topic with exactly one bot open is that agent, on every bridge', async () => {
+  const msg = { message_id: 20, message_thread_id: 41, text: 'anyone?' }
+  const readAccess = others({ Brody: openIn('41') })
+  for (const a of ['Vera', 'Grady', 'Brody', 'Page']) expect(await responderFor(input(a, msg, { readAccess }))).toEqual({ responder: 'Brody', tagged: false })
+  // A topic Vera has no entry for, and General, the same way.
+  expect((await responderFor(input('Grady', { message_id: 21, message_thread_id: 42, text: 'x' }, { readAccess: others({ Maya: openIn('42') }) })))?.responder).toBe('Maya')
+  expect((await responderFor(input('Grady', { message_id: 22, text: 'x' }, { readAccess: others({ Werner: openIn('general') }) })))?.responder).toBe('Werner')
+})
+
+test('responder: an excused topic with two bots open is none-ruled (not ruled)', async () => {
+  const r = await responderFor(input('Grady', { message_id: 23, message_thread_id: 41, text: 'x' }, { readAccess: others({ Brody: openIn('41'), Maya: openIn('41') }) }))
+  expect(r).toEqual({ responder: 'none-ruled', tagged: false })
+})
+
+test('responder: an excused topic with no bot open is none-ruled', async () => {
+  // Brody open elsewhere, and excused here by a thread entry, is not open here.
+  const brody: BotAccess = { groups: { [GROUP]: { requireMention: false, allowFrom: [], threads: { '40': { requireMention: false }, '41': { requireMention: true } } } } }
+  const r = await responderFor(input('Grady', { message_id: 24, message_thread_id: 41, text: 'x' }, { readAccess: others({ Brody: brody }) }))
+  expect(r).toEqual({ responder: 'none-ruled', tagged: false })
+})
+
+test('responder: one bot\'s access unreadable is unknown, never a guess, and names that bot', async () => {
+  const msg = { message_id: 25, message_thread_id: 41, text: 'x' }
+  // Even with exactly one other bot readably open.
+  const r = await responderFor(input('Grady', msg, { readAccess: others({ Brody: openIn('41'), Maya: 'unreadable' }) }))
+  expect(r?.responder).toBe('unknown')
+  expect(r?.why).toContain("Maya's access file could not be read: timed out")
+  const thrown = await responderFor(input('Grady', msg, { readAccess: async (a: string) => { if (a === 'Page') throw new Error('boom'); return others()(a) } }))
+  expect(thrown?.responder).toBe('unknown')
+  expect(thrown?.why).toContain('Page')
+})
+
+test('responder: Vera open still stamps Vera and reads no other bot\'s file', async () => {
+  const asked: string[] = []
+  const readAccess = async (a: string) => { asked.push(a); return others({ Brody: openIn('40') })(a) }
+  expect(await responderFor(input('Grady', { message_id: 26, message_thread_id: 40, text: 'x' }, { readAccess }))).toEqual({ responder: 'Vera', tagged: false })
+  expect(asked).toEqual([])
+  // Where she is excused, every other roster bot's file is read, and not hers again.
+  await responderFor(input('Grady', { message_id: 27, message_thread_id: 41, text: 'x' }, { readAccess }))
+  expect(asked.sort()).toEqual(ROSTER.filter(a => a !== 'Vera').sort())
+})
+
+test('responder: a hung read of one bot\'s file is bounded, and is unknown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'responder-'))
+  const env: Record<string, string> = {}
+  for (const a of ROSTER) {
+    const f = join(dir, `${a}.json`)
+    writeFileSync(f, JSON.stringify({ groups: a === 'Brody' ? openIn('41').groups : {} }))
+    env[`RESPONDER_${a.toUpperCase()}_ACCESS`] = f
+  }
+  // A FIFO with no writer: cat on it blocks, as a hung NFS read does.
+  const fifo = join(dir, 'hung.fifo')
+  expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+  env.RESPONDER_MAYA_ACCESS = fifo
+  const readAccess = accessReaders({ run: spawnOutput, host: 'maxi', env, timeoutMs: 200 })
+  const started = Date.now()
+  const r = await responderFor(input('Grady', { message_id: 28, message_thread_id: 41, text: 'x' }, { readAccess }))
+  expect(Date.now() - started).toBeLessThan(1500)
+  expect(r?.responder).toBe('unknown')
+  expect(r?.why).toContain("Maya's access file could not be read: timed out")
+  // The same files with Maya's readable: the one open bot.
+  writeFileSync(join(dir, 'maya-ok.json'), JSON.stringify({ groups: {} }))
+  const ok = accessReaders({ run: spawnOutput, host: 'maxi', env: { ...env, RESPONDER_MAYA_ACCESS: join(dir, 'maya-ok.json') }, timeoutMs: 2000 })
+  expect((await responderFor(input('Grady', { message_id: 29, message_thread_id: 41, text: 'x' }, { readAccess: ok })))?.responder).toBe('Brody')
+})
+
+test('accessReaders: one read out per bot, each at its own path; a second post while it is out shares it', async () => {
+  const spawned: string[] = []
+  const releases: Array<() => void> = []
+  const run = (argv: string[]) => {
+    spawned.push(argv[1])
+    return new Promise<{ rc: number; stdout: string; stderr: string }>(resolve => { releases.push(() => resolve({ rc: 0, stdout: '{"groups":{}}', stderr: '' })) })
+  }
+  const read = accessReaders({ run, host: 'maxi', env: { MAXI: '/Users/monty', MAYA_HOME: '/Volumes/mini/.agents/Maya' } })
+  const a = [read('Brody'), read('Maya'), read('Brody'), read('Maya')]
+  expect(spawned).toEqual(['/Users/monty/.claude/channels/telegram-brody/access.json', '/Volumes/mini/.claude/channels/telegram-maya/access.json'])
+  for (const r of releases) r()
+  for (const r of await Promise.all(a)) expect(r).toEqual({ ok: true, access: { groups: {} } })
+})
+
+test('access path: the host <AGENT>_HOME names, $MAXI without one, and the override over both', () => {
+  // On maxi: Maya's file is on mini, over the mount; Brody's is local.
+  const maxiEnv = { MAXI: '/Users/monty', MINI: '/Volumes/mini', MAYA_HOME: '/Volumes/mini/.agents/Maya', BRODY_HOME: '/Users/monty/.agents/Brody' }
+  expect(accessPath('Maya', 'maxi', maxiEnv)).toBe('/Volumes/mini/.claude/channels/telegram-maya/access.json')
+  expect(accessPath('Brody', 'maxi', maxiEnv)).toBe('/Users/monty/.claude/channels/telegram-brody/access.json')
+  // On mini: Maya's is local, Brody's over the mount.
+  const miniEnv = { MAXI: '/Volumes/maxi', MINI: '/Users/monty', MAYA_HOME: '/Users/monty/.agents/Maya', BRODY_HOME: '/Volumes/maxi/.agents/Brody' }
+  expect(accessPath('Maya', 'mini', miniEnv)).toBe('/Users/monty/.claude/channels/telegram-maya/access.json')
+  expect(accessPath('Brody', 'mini', miniEnv)).toBe('/Volumes/maxi/.claude/channels/telegram-brody/access.json')
+  // No home: $MAXI's tree. The override over both.
+  expect(accessPath('Page', 'mini', { MAXI: '/Volumes/maxi' })).toBe('/Volumes/maxi/.claude/channels/telegram-page/access.json')
+  expect(accessPath('Brody', 'maxi', { ...maxiEnv, RESPONDER_BRODY_ACCESS: '/x/b.json' })).toBe('/x/b.json')
+  // Vera's is the same rule.
+  expect(veraAccessPath('mini', { MAXI: '/Volumes/maxi', VERA_HOME: '/Volumes/maxi/.agents/Vera' })).toBe('/Volumes/maxi/.claude/channels/telegram-vera/access.json')
+})
+
+test('would-refuse: a single-agent responder is treated as Vera is: another bot\'s reply is a line, its own is none', () => {
+  expect(wouldRefuse(postsWith('Brody', false, NOW - 25_000, 41), reply('Grady', { thread: 41 }))?.responder).toBe('Brody')
+  expect(wouldRefuse(postsWith('Brody', false, NOW - 25_000, 41), reply('Brody', { thread: 41 }))).toBeUndefined()
 })
 
 test('responder: an untagged post in an excused topic, or one Vera has no entry for, is none-ruled', async () => {
@@ -105,15 +221,15 @@ test('taggedAgents: "this page" is no name, and @MK_MayaBot off the roster is st
   expect(taggedAgents({ message: { text, entities: mention(text, 'MK_MayaBot') as never }, roster: undefined, ownAgent: 'Grady', ownBot: 'MK_GradyBot' })).toEqual(['Maya'])
 })
 
-test('veraOpen: decided as her gate decides, by thread entry in a forum', () => {
-  expect(veraOpen(VERA, FORUM, 40, String(MONTY))).toBe(true)
-  expect(veraOpen(VERA, FORUM, 41, String(MONTY))).toBe(false)
-  expect(veraOpen(VERA, FORUM, 42, String(MONTY))).toBe(false)
-  expect(veraOpen(VERA, { id: '-100999', is_forum: true }, 40, String(MONTY))).toBe(false)
+test('botOpen: decided as the bot\'s gate decides, by thread entry in a forum', () => {
+  expect(botOpen(VERA, FORUM, 40, String(MONTY))).toBe(true)
+  expect(botOpen(VERA, FORUM, 41, String(MONTY))).toBe(false)
+  expect(botOpen(VERA, FORUM, 42, String(MONTY))).toBe(false)
+  expect(botOpen(VERA, { id: '-100999', is_forum: true }, 40, String(MONTY))).toBe(false)
   const flat: VeraAccess = { groups: { '-1003631415016': { requireMention: false, allowFrom: [] } } }
-  expect(veraOpen(flat, { id: -1003631415016, is_forum: false }, undefined, String(MONTY))).toBe(true)
+  expect(botOpen(flat, { id: -1003631415016, is_forum: false }, undefined, String(MONTY))).toBe(true)
   const gated: VeraAccess = { groups: { [GROUP]: { requireMention: false, allowFrom: ['999'], threads: { '40': { requireMention: false } } } } }
-  expect(veraOpen(gated, FORUM, 40, String(MONTY))).toBe(false)
+  expect(botOpen(gated, FORUM, 40, String(MONTY))).toBe(false)
 })
 
 // --- reading Vera's access file ---------------------------------------------------
@@ -313,8 +429,14 @@ function startStub(bot: string) {
 
 const script = (file: string, body: string) => { writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o755) }
 
-/** One bridge as `agent`, present in 40 and 41. Vera's access file is the one this home writes, unless `veraAccess` says otherwise. */
-function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string) => string) {
+/**
+ * One bridge as `agent`, present in the threads `open[agent]` names (40 and
+ * 41 by default). Every other roster bot's access file is written in this
+ * home from `open` (closed everywhere when it names none), and this bridge's
+ * own is its state file, so two bridges given one `open` see one set of
+ * files. Vera's is VERA, unless `veraAccess` says otherwise.
+ */
+function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string) => string, open: Record<string, string[]> = {}) {
   const home = mkdtempSync(join(tmpdir(), 'responder-e2e-'))
   const state = join(home, `telegram-${agent.toLowerCase()}`)
   mkdirSync(state)
@@ -322,10 +444,17 @@ function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string)
   mkdirSync(join(home, 'tee'))
   writeFileSync(join(state, 'access.json'), JSON.stringify({
     dmPolicy: 'allowlist', allowFrom: [String(MONTY)], pending: {},
-    groups: { [GROUP]: { requireMention: false, allowFrom: [], threads: { '40': { requireMention: false }, '41': { requireMention: false } } } },
+    groups: openIn(...(open[agent] ?? ['40', '41'])).groups,
   }))
   const veraFile = join(home, 'vera-access.json')
   writeFileSync(veraFile, JSON.stringify({ dmPolicy: 'allowlist', allowFrom: [String(MONTY)], groups: VERA.groups }))
+  const peerAccess: Record<string, string> = {}
+  for (const a of ROSTER) {
+    if (a === 'Vera') continue
+    const f = a === agent ? join(state, 'access.json') : join(home, `${a.toLowerCase()}-access.json`)
+    if (a !== agent) writeFileSync(f, JSON.stringify({ dmPolicy: 'allowlist', allowFrom: [String(MONTY)], groups: open[a] ? openIn(...open[a]).groups : {} }))
+    peerAccess[`RESPONDER_${a.toUpperCase()}_ACCESS`] = f
+  }
   script(join(home, 'bin', 'monty-reactions'), 'cat > /dev/null')
   script(join(home, 'bin', 'fleet-andon'), 'echo \'{"found":false}\'')
   script(join(home, 'bin', 'dispatch'), 'cat > /dev/null')
@@ -346,6 +475,7 @@ function startBridge(agent: string, apiRoot: string, veraAccess?: (home: string)
       PAGE_TOPICS_FILE: join(home, 'topics.json'),
       TAIL_FLEET_POSTS_BIN: join(home, 'bin', 'tail-fleet-posts'),
       FLEET_HANDOFF_AGENTS: ROSTER.join(' '),
+      ...peerAccess,
       RESPONDER_VERA_ACCESS: veraAccess ? veraAccess(home) : veraFile,
       TELEGRAM_RESPONDER_LOG: log,
     },
@@ -426,9 +556,36 @@ test('end to end: a post tagging @MK_GradyBot is responder="Grady", and Grady\'s
   grady.kill()
 }, 30_000)
 
-test('end to end: an untagged post where Vera is excused is responder="none-ruled", and nothing is logged', async () => {
+test('end to end: one post where Vera is excused and only Werner is open is responder="Werner" on Werner\'s bridge and on Grady\'s, where the gate drops it', async () => {
+  // Grady open in 40 and 44, Werner in 41 only; Vera excused from 41, absent from 44.
+  const open = { Grady: ['40', '44'], Werner: ['41'] }
+  const gStub = startStub('MK_GradyBot')
+  const wStub = startStub('MK_WernerBot')
+  const grady = startBridge('Grady', gStub.url, undefined, open)
+  const werner = startBridge('Werner', wStub.url, undefined, open)
+  await Promise.all([grady.start(), werner.start()])
+
+  gStub.post(5101, 41, 'anyone?')
+  wStub.post(5101, 41, 'anyone?')
+  expect((await werner.event(5101)).responder).toBe('Werner')
+  // Grady's gate drops 5101. An untagged post after it, decided by the same
+  // reads (Grady is the one open in 44), is the marker that 5101 was noted.
+  gStub.post(5102, 44, 'and here?')
+  expect((await grady.event(5102)).responder).toBe('Grady')
+
+  // Grady answers in 41: a would-refuse line naming Werner, and sent. Werner's own answer: no line.
+  expect((await grady.reply({ text: 'Here.', message_thread_id: 41 })).isError).toBeFalsy()
+  expect((await werner.reply({ text: 'On it.', message_thread_id: 41 })).isError).toBeFalsy()
+  expect(gStub.sent.map(s => s.text)).toEqual(['Here.'])
+  expect(wStub.sent.map(s => s.text)).toEqual(['On it.'])
+  expect(grady.log().map(l => [l.kind, l.thread, l.message_id, l.responder])).toEqual([['would-refuse', '41', 5101, 'Werner']])
+  expect(werner.log()).toEqual([])
+  grady.kill(); werner.kill()
+}, 30_000)
+
+test('end to end: an untagged post where Vera is excused and two bots are open is responder="none-ruled", and nothing is logged', async () => {
   const stub = startStub('MK_GradyBot')
-  const grady = startBridge('Grady', stub.url)
+  const grady = startBridge('Grady', stub.url, undefined, { Brody: ['41'] })
   await grady.start()
   stub.post(5001, 41, 'anyone?')
   expect((await grady.event(5001)).responder).toBe('none-ruled')

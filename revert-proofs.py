@@ -53,6 +53,9 @@ Extended for BRIEF-bridge-separate-questions-on-one-message-2026-11-30 (ids
 SQ*): with rows_are_separate_questions a tap freezes only its own row, the
 agent gets the data it sent, and the mark survives a restart because it lives
 in the message.
+Extended for BRIEF-responder-stamp-the-one-open-bot-2026-11-30 (ids RS11-RS14):
+where Vera is excused, the one roster bot open there is the responder, two or
+none is none-ruled, and any unreadable access file is unknown, never a guess.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -337,12 +340,12 @@ REVERTS = [
      "omf store: the server handler looks the id up through resolveTap, on the store for this host"),
     # BRIEF-bridge-stamps-the-responder-2026-11-29 (Amendment 1: log-only)
     ("RS1", "responder is the receiving bot", "responder.ts",
-     "return { responder: veraOpen(read.access, p.chat!, p.message?.message_thread_id, String(p.from!.id)) ? RESPONDER_AGENT : 'none-ruled', tagged: false }",
-     "return { responder: p.ownAgent, tagged: false }",
+     "if (botOpen(read.access, p.chat!, thread, sender)) return { responder: RESPONDER_AGENT, tagged: false }",
+     "if (botOpen(read.access, p.chat!, thread, sender)) return { responder: p.ownAgent, tagged: false }",
      "responder: an untagged post in a topic where Vera is open is Vera on Vera's bridge and on Grady's"),
     ("RS1e", "responder is the receiving bot (end to end)", "responder.ts",
-     "return { responder: veraOpen(read.access, p.chat!, p.message?.message_thread_id, String(p.from!.id)) ? RESPONDER_AGENT : 'none-ruled', tagged: false }",
-     "return { responder: p.ownAgent, tagged: false }",
+     "if (botOpen(read.access, p.chat!, thread, sender)) return { responder: RESPONDER_AGENT, tagged: false }",
+     "if (botOpen(read.access, p.chat!, thread, sender)) return { responder: p.ownAgent, tagged: false }",
      "end to end: untagged in an open-Vera topic is responder=\"Vera\" on both bridges; Grady's answer and unrelated post are would-refuse lines that still send; Vera's logs nothing"),
     ("RS2", "no would-refuse line from the reply tool", "server.ts",
      "if (refuse) appendResponderLog(refuse)",
@@ -384,6 +387,27 @@ REVERTS = [
      "When responder names another agent, react 👀 and do not reply; send anything you know to that agent with `dispatch send`.",
      "",
      "server: the channel instructions tell an agent not to answer another agent's post"),
+    # BRIEF-responder-stamp-the-one-open-bot-2026-11-30
+    ("RS11", "one open bot is none-ruled", "responder.ts",
+     "  if (open.length === 1) return { responder: open[0], tagged: false }\n",
+     "",
+     "responder: an untagged post in an excused topic with exactly one bot open is that agent, on every bridge"),
+    ("RS11e", "one open bot is none-ruled (end to end)", "responder.ts",
+     "  if (open.length === 1) return { responder: open[0], tagged: false }\n",
+     "",
+     "end to end: one post where Vera is excused and only Werner is open is responder=\"Werner\" on Werner's bridge and on Grady's, where the gate drops it"),
+    ("RS12", "an unreadable peer file is guessed", "responder.ts",
+     "  if (unreadable.length > 0) return { responder: 'unknown', tagged: false, why: unreadable.join('; ') }\n",
+     "",
+     "responder: one bot's access unreadable is unknown, never a guess, and names that bot"),
+    ("RS13", "a reader per read, not per bot", "responder.ts",
+     "      readers.set(agent, read)\n",
+     "",
+     "accessReaders: one read out per bot, each at its own path; a second post while it is out shares it"),
+    ("RS14", "a peer read unbounded by its caller", "responder.ts",
+     "path: accessPath(agent, deps.host, deps.env), timeoutMs: deps.timeoutMs })",
+     "path: accessPath(agent, deps.host, deps.env), timeoutMs: 60_000 })",
+     "responder: a hung read of one bot's file is bounded, and is unknown"),
     # SPEC-on-call-agents-wake-and-sleep-2026-11-09, "The wake check"
     ("W1", "wake: exit 10", "wake-check.ts",
      "      if (v.action === 'deliver') {\n        if (dropsThisPage > 0) {",

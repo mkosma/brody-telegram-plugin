@@ -4,35 +4,47 @@
  * computed here by the bridge and never by an agent.
  *
  * Brief: agents/Grady/design/BRIEF-bridge-stamps-the-responder-2026-11-29,
- * with its Amendment 1 (the reply check is log-only).
+ * with its Amendment 1 (the reply check is log-only), and
+ * BRIEF-responder-stamp-the-one-open-bot-2026-11-30 (the one open bot).
  *
  * WHY. Every open bot receives an untagged post with nothing on the event that
  * says who answers it, so each agent decided from memory, in parallel, and
  * three answered one post in 25 seconds (1879 msg 4867). Response rule 2
- * (FLEET.md) already says who: Vera, where she is open.
+ * (FLEET.md) already says who: Vera, where she is open. Where she is excused,
+ * Monty ruled on 2026-11-30 (FLEET 40 msg 5169, "88 yes", his yes to Vera's
+ * 40 msg 4123): whichever agent the topic is open to treats an untagged post
+ * as tagged to itself. Two open bots in one topic is not ruled.
  *
  * THE VALUE. One of:
  *   - the tagged agent, or agents comma-separated in roster order, when the
  *     post tags any (a tag, a reply to that bot's message, or his name for
  *     it, read as group-gate.ts reads a mention);
  *   - `everyone` for his @everyone;
- *   - `Vera` when it tags nobody and Vera's bot is open in that topic;
- *   - `none-ruled` when it tags nobody and Vera is not open there (his to
- *     rule; wait 20261128T231142Z-W01);
- *   - `unknown` when Vera's access file could not be read, or when the roster
- *     could not be read and nothing tagged was found. Never `Vera` on doubt.
+ *   - `Vera` when it tags nobody and Vera's bot is open in that topic (no
+ *     other bot's access file is read);
+ *   - the one agent open there, when it tags nobody, Vera is not open, and
+ *     exactly one other roster bot is open in that topic (the 11-30 ruling);
+ *   - `none-ruled` when it tags nobody, Vera is not open, and two or more
+ *     other roster bots are open there (not ruled), or none is;
+ *   - `unknown` when any access file it needed could not be read, or when the
+ *     roster could not be read and nothing tagged was found. Never a name on
+ *     doubt.
  *
- * THE SAME ON EVERY BOT. The value depends on the post, the roster and Vera's
- * access file, never on the receiving bot's own presence or settings, so
- * every bridge stamps one post with one value. That is why a bot's own
- * mentionPatterns are not read here (no bridge has any set).
+ * THE SAME ON EVERY BOT. The value depends on the post, the roster and the
+ * roster bots' access files, never on the receiving bot's own presence or
+ * settings, so every bridge stamps one post with one value. That is why a
+ * bot's own mentionPatterns are not read here (no bridge has any set), and
+ * why a bridge reads its own access file the way it reads a peer's.
  *
- * VERA'S ACCESS FILE. On maxi it is local; from mini it is read over the
- * mount. Either way it is read by an abandonable subprocess bounded at
- * VERA_ACCESS_TIMEOUT_MS, at most one at a time (a post that arrives while a
- * read is out shares it), so a hung mount costs one stuck `cat` and a bounded
- * wait, never a stuck bridge. Vera's own bridge uses
- * the access it already loaded.
+ * THE ACCESS FILES. Each roster bot's is
+ * ~/.claude/channels/telegram-<agent>/access.json on the host its
+ * `<AGENT>_HOME` names (agent-homes.env: Maya's is mini, the rest maxi),
+ * local or over the mount. Each is read by an abandonable subprocess bounded
+ * at ACCESS_TIMEOUT_MS, at most one at a time per bot (a post that arrives
+ * while a read is out shares it), so a hung mount costs one stuck `cat` per
+ * bot and a bounded wait, never a stuck bridge. Vera's is read first and
+ * alone; the others only when she is not open, all at once. Vera's own
+ * bridge uses the access it already loaded for hers.
  *
  * THE REPLY CHECK IS LOG-ONLY (Amendment 1). A reply from a bot that is not
  * the responder of the latest untagged post of his in the same topic, within
@@ -49,43 +61,58 @@
  */
 
 import { appendFileSync, mkdirSync } from 'fs'
-import { homedir } from 'os'
+import { homedir, hostname } from 'os'
 import { dirname, join } from 'path'
 import { bareNamePattern, mentionReason, requireMentionFor, threadKey, type GateMessage, type GroupPolicy } from './group-gate.ts'
 import { EVERYONE_RE, fromMonty } from './inbound-gate.ts'
-import type { OutputRunner } from './invite-excuse.ts'
+import { spawnOutput, type OutputRunner } from './invite-excuse.ts'
 import { botAgent } from './tag-relay.ts'
 
 export const RESPONDER_AGENT = 'Vera'
-export const VERA_ACCESS_TIMEOUT_MS = 2_000
+export const ACCESS_TIMEOUT_MS = 2_000
+export const VERA_ACCESS_TIMEOUT_MS = ACCESS_TIMEOUT_MS
 export const WOULD_REFUSE_WINDOW_MS = 10 * 60 * 1000
 export const RESPONDER_LOG = process.env.TELEGRAM_RESPONDER_LOG ?? join(homedir(), '.claude', 'logs', 'bridge-responder.jsonl')
 
 export type Responder = string
 
-/** Vera's access file as this host addresses it: $MAXI's tree, else by host name. RESPONDER_VERA_ACCESS overrides both. */
-export function veraAccessPath(host: string, env: Record<string, string | undefined> = process.env): string {
-  if (env.RESPONDER_VERA_ACCESS) return env.RESPONDER_VERA_ACCESS
-  const root = env.MAXI || (host === 'maxi' ? homedir() : '/Volumes/maxi')
-  return join(root, '.claude', 'channels', `telegram-${RESPONDER_AGENT.toLowerCase()}`, 'access.json')
+/**
+ * A roster bot's access file as this host addresses it: in the tree of the
+ * host its `<AGENT>_HOME` names (`<root>/.agents/<Agent>`), else $MAXI's tree,
+ * else by host name. RESPONDER_<AGENT>_ACCESS (RESPONDER_VERA_ACCESS for Vera)
+ * overrides all three.
+ */
+export function accessPath(agent: string, host: string, env: Record<string, string | undefined> = process.env): string {
+  const override = env[`RESPONDER_${agent.toUpperCase()}_ACCESS`]
+  if (override) return override
+  const home = /^(.+)\/\.agents\/[^/]+\/?$/.exec(env[`${agent.toUpperCase()}_HOME`] ?? '')
+  const root = home ? home[1] : env.MAXI || (host === 'maxi' ? homedir() : '/Volumes/maxi')
+  return join(root, '.claude', 'channels', `telegram-${agent.toLowerCase()}`, 'access.json')
 }
 
-export type VeraAccess = { groups: Record<string, GroupPolicy> }
+/** Vera's access file as this host addresses it. */
+export function veraAccessPath(host: string, env: Record<string, string | undefined> = process.env): string {
+  return accessPath(RESPONDER_AGENT, host, env)
+}
 
-export type VeraRead = { ok: true; access: VeraAccess } | { ok: false; why: string }
+export type BotAccess = { groups: Record<string, GroupPolicy> }
+export type VeraAccess = BotAccess
+
+export type AccessRead = { ok: true; access: BotAccess } | { ok: false; why: string }
+export type VeraRead = AccessRead
 
 /**
- * Reads Vera's access file by a bounded subprocess, at most one at a time:
+ * Reads one bot's access file by a bounded subprocess, at most one at a time:
  * a read asked for while one is still out shares that read and its answer,
  * so a hung mount costs one stuck process, never one per post. Resolves,
  * never rejects.
  */
-export function veraAccessReader(deps: { run: OutputRunner; path: string; timeoutMs?: number }) {
-  let inFlight: Promise<VeraRead> | undefined
-  const readOnce = async (): Promise<VeraRead> => {
+export function accessReader(deps: { run: OutputRunner; path: string; timeoutMs?: number }) {
+  let inFlight: Promise<AccessRead> | undefined
+  const readOnce = async (): Promise<AccessRead> => {
     let r: { rc: number; stdout: string; stderr: string }
     try {
-      r = await deps.run(['/bin/cat', deps.path], deps.timeoutMs ?? VERA_ACCESS_TIMEOUT_MS, 1 << 20)
+      r = await deps.run(['/bin/cat', deps.path], deps.timeoutMs ?? ACCESS_TIMEOUT_MS, 1 << 20)
     } catch (e) {
       r = { rc: 127, stdout: '', stderr: String(e) }
     }
@@ -99,14 +126,37 @@ export function veraAccessReader(deps: { run: OutputRunner; path: string; timeou
       return { ok: false, why: e instanceof Error ? e.message : String(e) }
     }
   }
-  return (): Promise<VeraRead> => {
+  return (): Promise<AccessRead> => {
     if (!inFlight) inFlight = readOnce().finally(() => { inFlight = undefined })
     return inFlight
   }
 }
+export const veraAccessReader = accessReader
 
-/** Is Vera's bot open (hears every post) in this topic, by her access, decided as her gate decides it? */
-export function veraOpen(access: VeraAccess, chat: { id: number | string; is_forum?: boolean }, threadId: number | undefined, senderId: string): boolean {
+/**
+ * One accessReader per roster bot, each at its accessPath for this host,
+ * made on first use and kept, so each bot's file has at most one read out.
+ */
+export function accessReaders(deps: { run: OutputRunner; host: string; env?: Record<string, string | undefined>; timeoutMs?: number }) {
+  const readers = new Map<string, () => Promise<AccessRead>>()
+  return (agent: string): Promise<AccessRead> => {
+    let read = readers.get(agent)
+    if (!read) {
+      read = accessReader({ run: deps.run, path: accessPath(agent, deps.host, deps.env), timeoutMs: deps.timeoutMs })
+      readers.set(agent, read)
+    }
+    return read()
+  }
+}
+
+let defaultReaders: ((agent: string) => Promise<AccessRead>) | undefined
+/** The readers a bridge uses when its caller passes none: this host's paths, the real runner. */
+function defaultReadAccess(): (agent: string) => Promise<AccessRead> {
+  return defaultReaders ??= accessReaders({ run: spawnOutput, host: hostname().split('.')[0] })
+}
+
+/** Is this bot open (hears every post) in this topic, by its access, decided as its gate decides it? */
+export function botOpen(access: BotAccess, chat: { id: number | string; is_forum?: boolean }, threadId: number | undefined, senderId: string): boolean {
   const policy = access.groups[String(chat.id)]
   if (!policy) return false
   const allow = policy.allowFrom ?? []
@@ -165,7 +215,13 @@ export type ResponderInput = {
   ownAgent: string
   ownBot: string
   /** Vera's access, read now. Called only for a post that tags nobody. */
-  readVera: () => Promise<VeraRead>
+  readVera: () => Promise<AccessRead>
+  /**
+   * Another roster bot's access, read now. Called only for a post that tags
+   * nobody where Vera is not open. Absent: this host's files, read by
+   * accessReaders with the real runner.
+   */
+  readAccess?: (agent: string) => Promise<AccessRead>
 }
 
 export type ResponderResult = {
@@ -185,14 +241,28 @@ export async function responderFor(p: ResponderInput): Promise<ResponderResult |
   const tags = taggedAgents(p)
   if (tags.length > 0) return { responder: tags.join(','), tagged: true }
   if (!p.roster) return { responder: 'unknown', tagged: false, why: 'the roster ($FLEET_HANDOFF_AGENTS) could not be read' }
-  let read: VeraRead
-  try {
-    read = await p.readVera()
-  } catch (e) {
-    read = { ok: false, why: String(e) }
+  const settle = async (read: () => Promise<AccessRead>): Promise<AccessRead> => {
+    try {
+      return await read()
+    } catch (e) {
+      return { ok: false, why: String(e) }
+    }
   }
+  const thread = p.message?.message_thread_id
+  const sender = String(p.from!.id)
+  const read = await settle(p.readVera)
   if (!read.ok) return { responder: 'unknown', tagged: false, why: `Vera's access file could not be read: ${read.why}` }
-  return { responder: veraOpen(read.access, p.chat!, p.message?.message_thread_id, String(p.from!.id)) ? RESPONDER_AGENT : 'none-ruled', tagged: false }
+  if (botOpen(read.access, p.chat!, thread, sender)) return { responder: RESPONDER_AGENT, tagged: false }
+
+  // Vera is not open here: the one roster bot open here answers (40 msg 5169).
+  const others = p.roster.filter(a => a !== RESPONDER_AGENT)
+  const readAccess = p.readAccess ?? defaultReadAccess()
+  const reads = await Promise.all(others.map(a => settle(() => readAccess(a))))
+  const unreadable = others.flatMap((a, i) => { const r = reads[i]; return r.ok ? [] : [`${a}'s access file could not be read: ${r.why}`] })
+  if (unreadable.length > 0) return { responder: 'unknown', tagged: false, why: unreadable.join('; ') }
+  const open = others.filter((_, i) => { const r = reads[i]; return r.ok && botOpen(r.access, p.chat!, thread, sender) })
+  if (open.length === 1) return { responder: open[0], tagged: false }
+  return { responder: 'none-ruled', tagged: false }
 }
 
 /** A responder that names agents, as opposed to `everyone`, `none-ruled` or `unknown`. */
