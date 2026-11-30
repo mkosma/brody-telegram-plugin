@@ -49,6 +49,10 @@ answered by one bridge, from Monty only, for a web link only, as text up to
 Extended for BRIEF-ghost-reaction-reaches-page-2026-11-29 (ids GH*): his 👻 in
 the FLEET supergroup is one dispatch to Page from her bridge alone, and no
 session is handed it, in ghost.ts.
+Extended for BRIEF-bridge-separate-questions-on-one-message-2026-11-30 (ids
+SQ*): with rows_are_separate_questions a tap freezes only its own row, the
+agent gets the data it sent, and the mark survives a restart because it lives
+in the message.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -1137,7 +1141,7 @@ REVERTS = [
      '',
      'end to end, button state: a generic tap freezes the choice, and a second tap reaches nobody'),
     ('BS4', 'frozen tap', 'server.ts',
-     '  if (data === FROZEN_DATA) {\n    await ctx.answerCallbackQuery({ text: frozenToast(tappedMarkup) }).catch(() => {})\n    return\n  }\n',
+     '  if (isFrozen(data)) {\n    await ctx.answerCallbackQuery({ text: frozenToast(tappedMarkup, data) }).catch(() => {})\n    return\n  }\n',
      '',
      'end to end, button state: a generic tap freezes the choice, and a second tap reaches nobody'),
     ('BS5', 'alert wiring', 'server.ts',
@@ -1156,6 +1160,48 @@ REVERTS = [
      '  return { toast, ok: answer.ok === true, after }',
      '  return { toast, ok: true, after }',
      'alert tap: the served tap says whether the command took it'),
+    # BRIEF-bridge-separate-questions-on-one-message-2026-11-30 (ids SQ*).
+    # SQ1 is the brief's named revert: drop the row scoping, and row 2 vanishes.
+    ('SQ1', 'row scope', 'button-state.ts',
+     "  if (separate) {\n    return { inline_keyboard: rows.map((row, i) => (row.includes(tapped) ? [{ ...tapped, text: marked(tapped.text), callback_data: `${FROZEN_DATA}:${i}` }] : row)) }\n  }\n",
+     '',
+     'end to end, separate questions: a tap freezes only its row, the other row still reaches the agent with its own data, then both are frozen'),
+    ('SQ1r', 'row scope, restart', 'button-state.ts',
+     "  if (separate) {\n    return { inline_keyboard: rows.map((row, i) => (row.includes(tapped) ? [{ ...tapped, text: marked(tapped.text), callback_data: `${FROZEN_DATA}:${i}` }] : row)) }\n  }\n",
+     '',
+     'end to end, separate questions: a keyboard sent before a bridge restart and tapped after it keeps its other rows'),
+    ('SQ2', 'strip at tap', 'server.ts',
+     '  const { data } = splitSeparate(raw)\n',
+     '  const data = raw\n',
+     'end to end, separate questions: a tap freezes only its row, the other row still reaches the agent with its own data, then both are frozen'),
+    ('SQ3', 'mark at send', 'server.ts',
+     'args.rows_are_separate_questions === true)',
+     'false)',
+     'end to end, separate questions: a tap freezes only its row, the other row still reaches the agent with its own data, then both are frozen'),
+    ('SQ4', 'over-length', 'button-state.ts',
+     '    if (separate && bytes > CALLBACK_DATA_MAX) throw',
+     '    if (false) throw',
+     'end to end, separate questions: a callback_data the mark would push past 64 bytes refuses the reply, and nothing is sent'),
+    ('SQ5', 'reserved mark', 'button-state.ts',
+     '    if (d.startsWith(SEPARATE_MARK)) throw',
+     '    if (false) throw',
+     'separate questions: the mark is added at send and stripped at tap, and a callback_data it would push past 64 bytes is refused'),
+    ('SQ6', 'show and keep', 'button-state.ts',
+     '  const keep = showsOrOpens(data)\n',
+     '  const keep = showsOrOpens(raw)\n',
+     'end to end, separate questions: a show button is marked and kept, and the other row freezes alone'),
+    ('SQ7', 'frozen row toast', 'server.ts',
+     'frozenToast(tappedMarkup, data)',
+     'frozenToast(tappedMarkup)',
+     'end to end, separate questions: a tap freezes only its row, the other row still reaches the agent with its own data, then both are frozen'),
+    ('SQ8', 'frozen row', 'button-state.ts',
+     'const FROZEN_ROW = /^fz:\\d+$/',
+     'const FROZEN_ROW = /^$/',
+     'separate questions: a tap freezes only its own row, and every other row is returned as it was'),
+    ('SQ9', 'schema', 'server.ts',
+     "          rows_are_separate_questions: {\n            type: 'boolean',",
+     "          rows_are_separate_questionz: {\n            type: 'boolean',",
+     'separate questions: the reply tool declares the field, and the instructions say when to use it'),
     # BRIEF-reactions-reach-only-the-poster-2026-11-24 (ids OS*): a reaction
     # in a group reaches the session only when the message is this bot's own.
     ("OS1", "reaction gate", "server.ts",

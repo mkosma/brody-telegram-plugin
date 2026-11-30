@@ -1,6 +1,7 @@
 // Pins, copy buttons and button state (Monty, 2026-11-21, Telegram msgs 1816
 // and 1855; design: Grady). Each test below has a revert in revert-proofs.py
-// (ids PN*, CP*, BS*).
+// (ids PN*, CP*, BS*). Separate questions on one message (BRIEF-bridge-
+// separate-questions-on-one-message-2026-11-30; ids SQ*).
 //
 // Nothing here reaches Telegram, Monty or a live queue. The unit tests hand
 // the code a stub API and a temp record; the end-to-end tests run the real
@@ -15,7 +16,7 @@ import {
   SentPosts, filePinStore, notAQuestion, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins,
   INTERRUPT_BIN, PIN_AGE_MS, PIN_QUESTION_MAX, type Pin, type PinApi, type PinDeps, type SweepDeps,
 } from './pin.ts'
-import { chosenKeyboard, markTapped, frozenToast, showsOrOpens, FROZEN_DATA } from './button-state.ts'
+import { chosenKeyboard, markTapped, frozenToast, showsOrOpens, outboundKeyboard, splitSeparate, isFrozen, FROZEN_DATA, SEPARATE_MARK } from './button-state.ts'
 import { runReply, copyTextProblem, COPY_TEXT_MAX } from './outbound.ts'
 import { serveAlertTap, type AlertTapDeps } from './alert-tap.ts'
 import { TAIL_FLEET_POSTS_BIN } from './peer-posts.ts'
@@ -300,6 +301,68 @@ test('button state: a second tap on a frozen button toasts what was chosen', () 
   expect(frozenToast(undefined)).toBe('Already chosen.')
 })
 
+// --- separate questions on one message: unit ----------------------------------------
+
+// Vera's 2313 msg 5155: two rows answering two questions.
+const TWO_QUESTIONS = () => ({
+  inline_keyboard: [
+    [{ text: 'Copy Archive to gmail Drive', callback_data: 'vera-li-export-drive-gmail-go', style: 'success' }],
+    [{ text: 'Yes, add to FLEET.md', callback_data: 'vera-fleetmd-drive-rule-yes', style: 'success' }, { text: 'No', callback_data: 'vera-fleetmd-drive-rule-no', style: 'danger' }],
+    [{ text: 'Copy', copy_text: { text: 'ls' } }],
+  ],
+})
+
+test('separate questions: a tap freezes only its own row, and every other row is returned as it was', async () => {
+  const sent = outboundKeyboard(TWO_QUESTIONS(), true)
+  const row1 = chosenKeyboard(sent, `${SEPARATE_MARK}vera-li-export-drive-gmail-go`, false, true)!
+  expect(row1.inline_keyboard[0]).toEqual([{ text: '✓ Copy Archive to gmail Drive', callback_data: 'fz:0', style: 'success' }])
+  expect(JSON.stringify(row1.inline_keyboard.slice(1))).toBe(JSON.stringify(sent.inline_keyboard.slice(1)))
+  // Through markTapped, which reads the mark off the data itself.
+  const edits: Array<{ inline_keyboard: unknown[][] }> = []
+  const deps = { edit: async (m: { inline_keyboard: unknown[][] }) => { edits.push(m) }, stderr: () => {} }
+  expect(await markTapped(deps, row1 as never, `${SEPARATE_MARK}vera-fleetmd-drive-rule-no`)).toBe('frozen')
+  expect(edits[0].inline_keyboard).toEqual([
+    [{ text: '✓ Copy Archive to gmail Drive', callback_data: 'fz:0', style: 'success' }],
+    [{ text: '✓ No', callback_data: 'fz:1', style: 'danger' }],
+    [{ text: 'Copy', copy_text: { text: 'ls' } }],
+  ])
+  // Each frozen row is frozen, and its toast names its own row.
+  expect(['fz:0', 'fz:1', FROZEN_DATA].map(isFrozen)).toEqual([true, true, true])
+  expect(['fz:', 'fzx', 'sq|fz'].map(isFrozen)).toEqual([false, false, false])
+  expect(frozenToast(edits[0] as never, 'fz:1')).toBe('Already chosen: No')
+  expect(frozenToast(edits[0] as never, 'fz:0')).toBe('Already chosen: Copy Archive to gmail Drive')
+  // The same keyboard without the mark freezes to the one button, as before.
+  expect(chosenKeyboard(TWO_QUESTIONS(), 'vera-li-export-drive-gmail-go', false)).toEqual({ inline_keyboard: [[{ text: '✓ Copy Archive to gmail Drive', callback_data: FROZEN_DATA, style: 'success' }]] })
+})
+
+test('separate questions: the mark is added at send and stripped at tap, and a callback_data it would push past 64 bytes is refused', () => {
+  const sent = outboundKeyboard(TWO_QUESTIONS(), true)
+  expect(sent.inline_keyboard.flat().map(b => (b as { callback_data?: string }).callback_data)).toEqual([
+    'sq|vera-li-export-drive-gmail-go', 'sq|vera-fleetmd-drive-rule-yes', 'sq|vera-fleetmd-drive-rule-no', undefined,
+  ])
+  expect(sent.inline_keyboard[2]).toEqual([{ text: 'Copy', copy_text: { text: 'ls' } }])
+  // Without the field the keyboard goes out exactly as it came.
+  expect(outboundKeyboard(TWO_QUESTIONS(), false)).toEqual(TWO_QUESTIONS())
+  expect(splitSeparate('sq|vera-fleetmd-drive-rule-yes')).toEqual({ data: 'vera-fleetmd-drive-rule-yes', separate: true })
+  expect(splitSeparate('vera-fleetmd-drive-rule-yes')).toEqual({ data: 'vera-fleetmd-drive-rule-yes', separate: false })
+  const kb = (d: string) => ({ inline_keyboard: [[{ text: 'Go', callback_data: d }]] })
+  expect(() => outboundKeyboard(kb('x'.repeat(61)), true)).not.toThrow()
+  expect(() => outboundKeyboard(kb('x'.repeat(62)), true)).toThrow('with rows_are_separate_questions its callback_data is 65 bytes')
+  expect(() => outboundKeyboard(kb('x'.repeat(64)), false)).not.toThrow()
+  // Bytes, not characters: 31 two-byte characters are 62 bytes, 65 with the mark.
+  expect(() => outboundKeyboard(kb('é'.repeat(31)), true)).toThrow('65 bytes')
+  // The mark is reserved, with or without the field.
+  for (const sep of [true, false]) expect(() => outboundKeyboard(kb('sq|x'), sep)).toThrow('may not start with "sq|"')
+})
+
+test('separate questions: the reply tool declares the field, and the instructions say when to use it', () => {
+  const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
+  const start = src.indexOf("name: 'reply',")
+  const schema = src.slice(start, src.indexOf("name: 'react',", start))
+  expect(schema).toContain("rows_are_separate_questions: {\n            type: 'boolean',")
+  expect(src).toContain('When one message asks two or more independent questions, one per row, pass rows_are_separate_questions: true on reply')
+})
+
 test('alert tap: the served tap says whether the command took it', async () => {
   const deps = (stdout: string): AlertTapDeps => ({
     run: async () => ({ rc: 0, stdout, stderr: '' }),
@@ -535,6 +598,112 @@ test('end to end, button state: an alert\'s Ignore freezes, and its Show fix is 
   expect(stub.of('editMessageReplyMarkup')[1].body.reply_markup).toEqual({ inline_keyboard: [[{ text: '✓ Ignore', callback_data: FROZEN_DATA, style: 'danger' }]] })
   expect(bridge.events()).toEqual([])
   bridge.kill()
+})
+
+// --- separate questions on one message: end to end -----------------------------------
+
+const FLEET_CHAT = { id: Number(GROUP), type: 'supergroup', title: 'Fleet', is_forum: true }
+const QUESTIONS_KB = [
+  [{ text: 'Copy Archive to gmail Drive', callback_data: 'vera-li-export-drive-gmail-go', style: 'success' }],
+  [{ text: 'Yes, add to FLEET.md', callback_data: 'vera-fleetmd-drive-rule-yes', style: 'success' }, { text: 'No', callback_data: 'vera-fleetmd-drive-rule-no', style: 'danger' }],
+]
+async function askTwo(bridge: Awaited<ReturnType<typeof startBridge>>, stub: ReturnType<typeof startStub>, separate: boolean, keyboard: object[][] = QUESTIONS_KB) {
+  const res = await bridge.call('reply', { chat_id: GROUP, text: 'Two questions', message_thread_id: 40, reply_markup: { inline_keyboard: keyboard }, ...(separate ? { rows_are_separate_questions: true } : {}) })
+  expect(res.isError).toBeUndefined()
+  const id = Number(/id: (\d+)/.exec(res.content[0].text)![1])
+  const body = stub.of('sendMessage').at(-1)!.body
+  return { id, keyboard: body.reply_markup.inline_keyboard as Array<Array<Record<string, unknown>>> }
+}
+const edited = (stub: ReturnType<typeof startStub>, n: number) => stub.of('editMessageReplyMarkup')[n].body.reply_markup.inline_keyboard
+
+test('end to end, separate questions: a tap freezes only its row, the other row still reaches the agent with its own data, then both are frozen', async () => {
+  const stub = startStub()
+  const bridge = await startBridge(stub)
+  const { id, keyboard } = await askTwo(bridge, stub, true)
+  expect(keyboard[0][0].callback_data).toBe('sq|vera-li-export-drive-gmail-go')
+
+  stub.push(tap(id, keyboard[0][0].callback_data as string, keyboard, FLEET_CHAT))
+  await until(() => stub.of('editMessageReplyMarkup').length === 1)
+  expect(edited(stub, 0)[0]).toEqual([{ text: '✓ Copy Archive to gmail Drive', callback_data: 'fz:0', style: 'success' }])
+  expect(JSON.stringify(edited(stub, 0)[1])).toBe(JSON.stringify(keyboard[1]))
+  await until(() => bridge.events().length === 1)
+
+  stub.push(tap(id, keyboard[1][0].callback_data as string, edited(stub, 0), FLEET_CHAT))
+  await until(() => stub.of('editMessageReplyMarkup').length === 2)
+  expect(edited(stub, 1)).toEqual([
+    [{ text: '✓ Copy Archive to gmail Drive', callback_data: 'fz:0', style: 'success' }],
+    [{ text: '✓ Yes, add to FLEET.md', callback_data: 'fz:1', style: 'success' }],
+  ])
+  await until(() => bridge.events().length === 2)
+  // The agent sees the data it sent, never the mark.
+  expect(bridge.events().map(e => e.meta.callback_data)).toEqual(['vera-li-export-drive-gmail-go', 'vera-fleetmd-drive-rule-yes'])
+  expect(bridge.events().map(e => e.content)).toEqual(['[button tapped: vera-li-export-drive-gmail-go]', '[button tapped: vera-fleetmd-drive-rule-yes]'])
+
+  // A second tap on a frozen row toasts its own row and reaches nobody.
+  stub.push(tap(id, 'fz:1', edited(stub, 1), FLEET_CHAT))
+  await until(() => stub.of('answerCallbackQuery').some(c => c.body.text === 'Already chosen: Yes, add to FLEET.md'))
+  stub.push(tap(id, 'fz:0', edited(stub, 1), FLEET_CHAT))
+  await until(() => stub.of('answerCallbackQuery').some(c => c.body.text === 'Already chosen: Copy Archive to gmail Drive'))
+  expect(bridge.events().length).toBe(2)
+  expect(stub.of('editMessageReplyMarkup').length).toBe(2)
+
+  // The same keyboard without the field freezes to the one button, as before.
+  const plain = await askTwo(bridge, stub, false)
+  expect(plain.keyboard).toEqual(QUESTIONS_KB)
+  stub.push(tap(plain.id, 'vera-li-export-drive-gmail-go', plain.keyboard, FLEET_CHAT))
+  await until(() => stub.of('editMessageReplyMarkup').length === 3)
+  expect(edited(stub, 2)).toEqual([[{ text: '✓ Copy Archive to gmail Drive', callback_data: FROZEN_DATA, style: 'success' }]])
+  bridge.kill()
+})
+
+test('end to end, separate questions: a show button is marked and kept, and the other row freezes alone', async () => {
+  const stub = startStub()
+  const bridge = await startBridge(stub)
+  const { id, keyboard } = await askTwo(bridge, stub, true, [
+    [{ text: 'Show fix', callback_data: 'al:fx:maxi:abcdef', style: 'primary' }],
+    [{ text: 'Yes', callback_data: 'q:yes', style: 'success' }, { text: 'No', callback_data: 'q:no', style: 'danger' }],
+  ])
+  stub.push(tap(id, 'sq|al:fx:maxi:abcdef', keyboard, FLEET_CHAT))
+  await until(() => stub.of('editMessageReplyMarkup').length === 1)
+  // Served by the alert handler from the unmarked data: no event reaches the session.
+  expect(stub.of('answerCallbackQuery').at(-1)!.body.text).toBe('Taken')
+  expect(edited(stub, 0)).toEqual([[{ text: '✓ Show fix', callback_data: 'sq|al:fx:maxi:abcdef', style: 'primary' }], keyboard[1]])
+  stub.push(tap(id, 'sq|q:no', edited(stub, 0), FLEET_CHAT))
+  await until(() => stub.of('editMessageReplyMarkup').length === 2)
+  expect(edited(stub, 1)).toEqual([[{ text: '✓ Show fix', callback_data: 'sq|al:fx:maxi:abcdef', style: 'primary' }], [{ text: '✓ No', callback_data: 'fz:1', style: 'danger' }]])
+  await until(() => bridge.events().length === 1)
+  expect(bridge.events().map(e => e.meta.callback_data)).toEqual(['q:no'])
+  bridge.kill()
+})
+
+test('end to end, separate questions: a callback_data the mark would push past 64 bytes refuses the reply, and nothing is sent', async () => {
+  const stub = startStub()
+  const bridge = await startBridge(stub)
+  const res = await bridge.call('reply', { chat_id: GROUP, text: 'Two questions', message_thread_id: 40, rows_are_separate_questions: true, reply_markup: { inline_keyboard: [[{ text: 'Go', callback_data: 'x'.repeat(62) }], [{ text: 'Yes', callback_data: 'q:yes' }]] } })
+  expect(res.isError).toBe(true)
+  expect(res.content[0].text).toContain('callback_data is 65 bytes')
+  expect(stub.of('sendMessage')).toEqual([])
+  // The reserved mark is refused without the field too.
+  const marked = await bridge.call('reply', { chat_id: GROUP, text: 'One question', message_thread_id: 40, reply_markup: { inline_keyboard: [[{ text: 'Go', callback_data: 'sq|go' }]] } })
+  expect(marked.isError).toBe(true)
+  expect(stub.of('sendMessage')).toEqual([])
+  bridge.kill()
+})
+
+test('end to end, separate questions: a keyboard sent before a bridge restart and tapped after it keeps its other rows', async () => {
+  const stub = startStub()
+  const before = await startBridge(stub)
+  const { id, keyboard } = await askTwo(before, stub, true)
+  before.kill()
+  await Bun.sleep(300)
+  const after = await startBridge(stub)
+  stub.push(tap(id, keyboard[1][1].callback_data as string, keyboard, FLEET_CHAT))
+  await until(() => stub.of('editMessageReplyMarkup').length === 1)
+  expect(JSON.stringify(edited(stub, 0)[0])).toBe(JSON.stringify(keyboard[0]))
+  expect(edited(stub, 0)[1]).toEqual([{ text: '✓ No', callback_data: 'fz:1', style: 'danger' }])
+  await until(() => after.events().length === 1)
+  expect(after.events().map(e => e.meta.callback_data)).toEqual(['vera-fleetmd-drive-rule-no'])
+  after.kill()
 })
 
 test('button state: the omf: and open: handlers mark the tap, and a generic tap that was not delivered stays tappable', () => {

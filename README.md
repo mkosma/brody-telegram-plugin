@@ -93,7 +93,7 @@ Replies can also carry inline keyboard buttons (`reply_markup` with an `inline_k
 
 A button may carry `copy_text: {"text": "..."}` in place of `callback_data` (Bot API 7.11): a tap copies the text and sends no callback. The text is one line of at most 256 characters, or the reply is refused.
 
-After a tap the bridge edits the message's keyboard: the chosen button becomes "✓ label" and the others are removed. A button that opens or shows something (`omf:`, `open:`, an alert's Show fix) is marked and the others stay. `pin-right-check.ts <Agent>` reports whether that agent's bot holds `can_pin_messages` in each of its groups.
+After a tap the bridge edits the message's keyboard: the chosen button becomes "✓ label" and the others are removed. A button that opens or shows something (`omf:`, `open:`, an alert's Show fix) is marked and the others stay. A `reply` that passes `rows_are_separate_questions: true` makes each keyboard row its own question: a tap freezes only its row and the other rows keep working. The bridge marks that keyboard's callback_data with the reserved prefix `sq|` at send and strips it at tap, so the agent receives the data it sent; a callback_data the prefix would push past 64 bytes, or one that already starts with `sq|`, refuses the reply. `pin-right-check.ts <Agent>` reports whether that agent's bot holds `can_pin_messages` in each of its groups.
 
 Inbound messages trigger a typing indicator automatically - Telegram shows
 "botname is typing…" while the assistant works on a response.

@@ -58,7 +58,7 @@ import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResp
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
-import { markTapped, frozenToast, FROZEN_DATA, type Markup } from './button-state.ts'
+import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -485,7 +485,7 @@ const mcp = new Server(
       '',
       'A button can copy text instead of calling back: give it copy_text: { text: "..." } in place of callback_data. Every command you hand Monty goes that way: ONE line of at most 256 characters, on a button labelled "Copy" with style "primary". A longer script goes in a file, and the button copies the one-line command that runs it. A copy tap sends you no event.',
       '',
-      'After Monty taps a button, the bridge edits that message\'s keyboard: the chosen button becomes "✓ <label>" and the others are removed, so the choice is frozen and stays visible. A button that opens or shows something is marked the same way and the other buttons stay. You still receive the callback_query event. If he changes his mind, that is a new message with new buttons; do not expect a second tap on the old one.',
+      'After Monty taps a button, the bridge edits that message\'s keyboard: the chosen button becomes "✓ <label>" and the others are removed, so the choice is frozen and stays visible. A button that opens or shows something is marked the same way and the other buttons stay. When one message asks two or more independent questions, one per row, pass rows_are_separate_questions: true on reply, so a tap freezes only its own row. You still receive the callback_query event. If he changes his mind, that is a new message with new buttons; do not expect a second tap on the old one.',
       '',
       'pin_message pins ONE message: your own one-line question to Monty, in the topic where the work is, and only a question that is his call (money, his name, something hard to undo, his taste). One pin per topic at a time. Whoever pins, unpins: the bridge unpins it when he replies to that message, taps one of its buttons or puts a 👍 on it; if he answers any other way, call unpin_message yourself. list_pins shows the pins this bot holds, including after a restart. A pin unanswered for 24 hours is filed with Page.',
       '',
@@ -641,6 +641,10 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
             },
             required: ['inline_keyboard'],
           },
+          rows_are_separate_questions: {
+            type: 'boolean',
+            description: 'True when each row of reply_markup is its own question: a tap freezes only its row and the other rows keep working.',
+          },
           files: {
             type: 'array',
             items: { type: 'string' },
@@ -780,9 +784,14 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           text: String(args.text ?? ''), now: Date.now(), ownMessage: (c, m) => ownSent.has(c, m),
         })
         if (refuse) appendResponderLog(refuse)
+        // Separate questions (button-state.ts): the keyboard's data is marked
+        // here, and a bad callback_data refuses the reply before anything is sent.
+        const replyArgs = args.reply_markup
+          ? { ...args, reply_markup: outboundKeyboard(args.reply_markup as Markup, args.rows_are_separate_questions === true) }
+          : args
         return await runReply(
           { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }) },
-          args,
+          replyArgs,
         )
       }
       case 'react':
@@ -1033,7 +1042,11 @@ const reactionLogDeps: ReactionLogDeps = {
 }
 
 bot.on('callback_query:data', async ctx => {
-  const data = ctx.callbackQuery.data
+  // A separate-questions keyboard marks its data (button-state.ts). Every
+  // handler below, and the agent, sees the data its sender wrote; finding the
+  // tapped button in the keyboard takes `raw`, which is what the button holds.
+  const raw = ctx.callbackQuery.data
+  const { data } = splitSeparate(raw)
   const permMatch = /^perm:(allow|deny|more):([a-km-z]{5})$/.exec(data)
 
   // Button state (button-state.ts). The tapped message's keyboard as it is
@@ -1043,11 +1056,11 @@ bot.on('callback_query:data', async ctx => {
     : undefined
   const markTap = () => markTapped(
     { edit: m => ctx.editMessageReplyMarkup({ reply_markup: m as never, ...exempt('tap-answer') }), stderr: s => process.stderr.write(s) },
-    tappedMarkup, data,
+    tappedMarkup, raw,
   )
   // A frozen button: the choice was made. Answered here, handed to nobody.
-  if (data === FROZEN_DATA) {
-    await ctx.answerCallbackQuery({ text: frozenToast(tappedMarkup) }).catch(() => {})
+  if (isFrozen(data)) {
+    await ctx.answerCallbackQuery({ text: frozenToast(tappedMarkup, data) }).catch(() => {})
     return
   }
 
@@ -1170,7 +1183,7 @@ bot.on('callback_query:data', async ctx => {
     const tapped = ctx.callbackQuery.message
     void openTapped(omfTapDeps, {
       target,
-      label: tappedLabel(data, tapped?.reply_markup),
+      label: tappedLabel(raw, tapped?.reply_markup),
       chat_id: tapped ? String(tapped.chat.id) : undefined,
       thread_id: tapped && 'message_thread_id' in tapped ? tapped.message_thread_id : undefined,
     })
@@ -1265,7 +1278,7 @@ bot.on('callback_query:data', async ctx => {
     new Promise<TapOutcome>(r => { timer = setTimeout(() => r('timeout'), 2000) }),
   ])
   clearTimeout(timer)
-  const toast = tapToast(outcome, ACCESS_AGENT, data, ctx.callbackQuery.message?.reply_markup)
+  const toast = tapToast(outcome, ACCESS_AGENT, raw, ctx.callbackQuery.message?.reply_markup)
   await ctx.answerCallbackQuery({ text: toast }).catch(() => {})
   // Freeze the choice, unless the hand-off failed: a tap that reached nobody
   // must stay tappable.
