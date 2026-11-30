@@ -59,6 +59,7 @@ import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
+import { refusePlainTextLink } from './plain-text-links.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -503,7 +504,7 @@ const mcp = new Server(
       '',
       'A post of Monty\'s that carries tagged="everyone" is one where he wrote @everyone in a topic you are present in. Treat it as a tag to you: under the fleet response rules each tagged bot owes him an answer.',
       '',
-      'Every post of Monty\'s in a group carries responder, the agent the fleet response rules say answers it, computed by the bridge: the tagged agent or agents (comma-separated), "everyone" for his @everyone, "Vera" for an untagged post in a topic where Vera is open, "none-ruled" for an untagged post where she is not, or "unknown" when the bridge could not tell. When responder names another agent, react 👀 and do not reply; send anything you know to that agent with `dispatch send`.',
+      'Every post of Monty\'s in a group carries responder, the agent the fleet response rules say answers it, computed by the bridge: the tagged agent or agents (comma-separated), "everyone" for his @everyone, "Vera" for an untagged post in a topic where Vera is open, the one agent whose bot is open there for an untagged post where she is not and exactly one roster bot is, "none-ruled" where she is not and two or none are, or "unknown" when the bridge could not tell. When responder names another agent, react 👀 and do not reply; send anything you know to that agent with `dispatch send`.',
       '',
       ...(INBOUND_CONTEXT_CMD ? [
         'A post of Monty\'s may carry ctx_* attributes (for example ctx_monty_local, ctx_track, ctx_remaining). The bridge read them at the moment his post arrived: when he says "now", "this track" or "how long", that is the state he means, and it outranks any earlier note you hold. ctx="unknown" means the read failed; check for yourself before you act. The stamp is an input to your judgment and gates nothing.',
@@ -653,7 +654,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           format: {
             type: 'string',
             enum: ['text', 'markdownv2'],
-            description: "Rendering mode. 'markdownv2' enables Telegram formatting (bold, italic, code, links). Caller must escape special chars per MarkdownV2 rules. Default: 'text' (plain, no escaping needed).",
+            description: "Rendering mode. 'markdownv2' enables Telegram formatting (bold, italic, code, links). Caller must escape special chars per MarkdownV2 rules. Default: 'text' (plain, no escaping needed). A link in a plain-text message is refused; use markdownv2.",
           },
         },
         required: ['chat_id', 'text'],
@@ -695,7 +696,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           format: {
             type: 'string',
             enum: ['text', 'markdownv2'],
-            description: "Rendering mode. 'markdownv2' enables Telegram formatting (bold, italic, code, links). Caller must escape special chars per MarkdownV2 rules. Default: 'text' (plain, no escaping needed).",
+            description: "Rendering mode. 'markdownv2' enables Telegram formatting (bold, italic, code, links). Caller must escape special chars per MarkdownV2 rules. Default: 'text' (plain, no escaping needed). A link in a plain-text message is refused; use markdownv2.",
           },
         },
         required: ['chat_id', 'message_id', 'text'],
@@ -775,6 +776,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     await outbound.fresh()
     switch (req.params.name) {
       case 'reply': {
+        // A markdown link in plain text is refused before anything is sent (plain-text-links.ts).
+        refusePlainTextLink('reply', args)
         // Amendment 1 of the responder brief: log-only. A reply the check
         // would refuse writes one would-refuse line and is sent.
         const refuse = wouldRefuse(topicPosts, {
@@ -815,6 +818,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         return { content: [{ type: 'text', text: path }] }
       }
       case 'edit_message':
+        refusePlainTextLink('edit_message', args)
         return await runEditMessage({ api: bot.api, assertAllowedChat, tee, links: huddleLinks }, args)
       case 'create_forum_topic':
         // Feature 1: create a new forum topic; the creator is present in it (forum-topic.ts).

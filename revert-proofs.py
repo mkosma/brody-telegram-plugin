@@ -56,6 +56,10 @@ in the message.
 Extended for BRIEF-responder-stamp-the-one-open-bot-2026-11-30 (ids RS11-RS14):
 where Vera is excused, the one roster bot open there is the responder, two or
 none is none-ruled, and any unreadable access file is unknown, never a guess.
+Extended for BRIEF-bridge-refuses-a-markdown-link-sent-as-plain-text-2026-11-30
+(ids PT*): reply and edit_message refuse a markdown link in a plain-text text,
+outside code, and send nothing; markdownv2 is not checked, in
+plain-text-links.ts.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -1613,6 +1617,30 @@ REVERTS = [
      "  if (r.action !== 'added') {\n",
      "  if (false) {\n",
      "ghost: a \U0001f47b removed is one log line and no dispatch"),
+    ("PT1", "plain link reply", "server.ts",
+     "        refusePlainTextLink('reply', args)\n",
+     "",
+     "end to end, plain-text links: reply refuses [a](https://x) in plain text and sends nothing; markdownv2, a code span and a bare URL are sent"),
+    ("PT2", "plain link edit", "server.ts",
+     "        refusePlainTextLink('edit_message', args)\n",
+     "",
+     "end to end, plain-text links: edit_message refuses [a](https://x) in plain text and edits nothing; markdownv2 is edited"),
+    ("PT3", "plain link tools", "plain-text-links.ts",
+     "new Set(['reply', 'edit_message'])",
+     "new Set(['reply'])",
+     "end to end, plain-text links: edit_message refuses [a](https://x) in plain text and edits nothing; markdownv2 is edited"),
+    ("PT4", "plain link code", "plain-text-links.ts",
+     "  return MARKDOWN_LINK.test(outsideCode(text))\n",
+     "  return MARKDOWN_LINK.test(text)\n",
+     "plain-text links: a link in a code span or block, a bare URL, and brackets that are not a link all go out"),
+    ("PT5", "plain link v2", "plain-text-links.ts",
+     "  if (args.format === 'markdownv2') return undefined\n",
+     "",
+     "plain-text links: markdownv2 is not checked by this rule"),
+    ("PT6", "plain link schema", "server.ts",
+     "no escaping needed). A link in a plain-text message is refused; use markdownv2.\",\n          },\n        },\n        required: ['chat_id', 'message_id', 'text'],",
+     "no escaping needed).\",\n          },\n        },\n        required: ['chat_id', 'message_id', 'text'],",
+     "end to end, plain-text links: the format of reply and edit_message says a link in plain text is refused"),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)
