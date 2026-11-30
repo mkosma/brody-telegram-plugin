@@ -1,12 +1,15 @@
-// /md <url> (md-command.ts): Grady's BRIEF-bridge-md-command-2026-11-29. Each
-// test below has a revert in revert-proofs.py (ids MD*). The script and the
-// Bot API are stubbed: nothing here fetches a page or posts to Telegram.
+// /md <url> (md-command.ts): Grady's BRIEF-bridge-md-command-2026-11-29, and
+// BRIEF-md-opens-in-obsidian-2026-11-30 for the open. Each test below has a
+// revert in revert-proofs.py (ids MD*). The script, open-markdown-file and the
+// Bot API are stubbed: nothing here fetches a page, opens anything in
+// Obsidian, writes into the real WIP/_tmp or posts to Telegram.
 
 import { test, expect } from 'bun:test'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'fs'
+import { homedir, tmpdir } from 'os'
 import { join } from 'path'
-import { planMd, parseMdCommand, runMd, appendMdLog, mdFailure, mdFilename, mdCaption, mdTitle, spawnGroupOutput, MD_BIN, MD_TIMEOUT_MS, MD_TEXT_MAX, MD_USAGE, MD_LOG, type MdDeps, type MdMessage } from './md-command.ts'
+import { planMd, parseMdCommand, runMd, appendMdLog, mdFailure, mdFilename, mdCaption, mdTitle, mdWipTmp, mdOpenFailure, spawnGroupOutput, MD_INDEX_POLL_MS, MD_BIN, MD_TIMEOUT_MS, MD_TEXT_MAX, MD_USAGE, MD_LOG, type MdDeps, type MdMessage } from './md-command.ts'
+import { OMF_BIN, OMF_TIMEOUT_MS } from './omf-tap.ts'
 import type { OutputRunner } from './invite-excuse.ts'
 
 const GROUP = '-1004286764447'
@@ -17,15 +20,29 @@ const CMD_ID = 4950
 const FLEET = ['Vera', 'Grady', 'Werner', 'Taiichi', 'Brody', 'Maya', 'Page']
 const URL_ = 'https://example.com/a/story?x=1'
 
+// open-markdown-file's stand-in: the default runner answers it, and a real
+// runner finds nothing at this path. Never the real one.
+const OMF_STUB = '/nonexistent/md-test/open-markdown-file'
+
 type Call = { what: string; [k: string]: unknown }
-type Result = { rc: number; page?: string; stderr?: string }
+type Result = { rc: number; page?: string; stderr?: string; open?: { rc: number; stderr?: string } | { rc: number; stderr?: string }[] }
 
 function rig(agent: string, result: Result = { rc: 0, page: '# A Story\n\nexample.com\nhttps://example.com/a/story?x=1\n\nThe body.\n' }, runner?: OutputRunner) {
   const calls: Call[] = []
   const logs: Record<string, unknown>[] = []
   const dirs: string[] = []
   const base = mkdtempSync(join(tmpdir(), 'md-test-'))
+  // WIP/_tmp's stand-in; not created until the open writes into it.
+  const wipTmp = join(base, 'WIP', '_tmp')
   const run: OutputRunner = runner ?? (async (argv, timeoutMs) => {
+    if (argv[0] === OMF_STUB) {
+      // What was in the file at the moment it was opened.
+      calls.push({ what: 'open', argv, timeoutMs, body: readFileSync(argv[1], 'utf8') })
+      // A list answers one attempt each, the last for every one after it.
+      const answers = Array.isArray(result.open) ? result.open : [result.open ?? { rc: 0 }]
+      const a = answers[Math.min(calls.filter(c => c.what === 'open').length, answers.length) - 1]
+      return { rc: a.rc, stdout: '', stderr: a.stderr ?? '' }
+    }
     calls.push({ what: 'run', argv, timeoutMs })
     if (result.rc === 0 && result.page != null) writeFileSync(argv[2], result.page)
     return { rc: result.rc, stdout: '', stderr: result.stderr ?? '' }
@@ -39,6 +56,8 @@ function rig(agent: string, result: Result = { rc: 0, page: '# A Story\n\nexampl
     log: e => { logs.push(e) },
     tempDir: () => { const d = mkdtempSync(join(base, 'run-')); dirs.push(d); return d },
     stderr: () => {},
+    wipTmp,
+    omfBin: OMF_STUB,
   }
   const planDeps = { agent, loadAccess: () => ({ allowFrom: [String(MONTY)] }) }
   const msg = (text: string, over: Partial<MdMessage> = {}): MdMessage => ({ chat_id: GROUP, chat_type: 'supergroup', is_forum: true, from: { id: MONTY }, text, message_thread_id: THREAD, message_id: CMD_ID, ...over })
@@ -49,7 +68,7 @@ function rig(agent: string, result: Result = { rc: 0, page: '# A Story\n\nexampl
     return plan.kind
   }
   const posts = () => calls.filter(c => c.what === 'post' || c.what === 'file')
-  return { deps, planDeps, send, calls, logs, dirs, posts }
+  return { deps, planDeps, send, calls, logs, dirs, posts, wipTmp, base }
 }
 
 test('md: a short page from Monty posts as plain text on the answerer alone, as a reply to his command, after a 👀', async () => {
@@ -61,7 +80,7 @@ test('md: a short page from Monty posts as plain text on the answerer alone, as 
   // Grady's bridge, and every other, runs nothing and posts nothing.
   for (const { agent, r } of rigs) if (agent !== 'Vera') expect(r.calls).toEqual([])
   const v = rigs[0].r
-  expect(v.calls.map(c => c.what)).toEqual(['react', 'run', 'post'])
+  expect(v.calls.map(c => c.what)).toEqual(['react', 'run', 'post', 'open'])
   expect(v.calls[0]).toEqual({ what: 'react', chat_id: GROUP, message_id: CMD_ID })
   const out = join(v.dirs[0], 'page.md')
   expect(v.calls[1]).toEqual({ what: 'run', argv: [MD_BIN, '-o', out, URL_], timeoutMs: MD_TIMEOUT_MS })
@@ -72,7 +91,7 @@ test('md: a short page from Monty posts as plain text on the answerer alone, as 
   const { ts, elapsed_ms, ...line } = v.logs[0]
   expect(typeof ts).toBe('string')
   expect(typeof elapsed_ms).toBe('number')
-  expect(line).toEqual({ host: 'example.com', rc: 0, chars: 65, posted: 'text', sent: true })
+  expect(line).toEqual({ host: 'example.com', rc: 0, chars: 65, posted: 'text', opened: true, sent: true })
   // Telegram's own form, any case.
   expect(parseMdCommand(`/MD@MK_VeraBot ${URL_}`)).toEqual({ url: URL_ })
   expect(MD_TIMEOUT_MS).toBe(60000)
@@ -82,13 +101,15 @@ test('md: a 6000-character page goes as a .md document named from its title, wit
   const page = ('# A Long Read: Part 1 (Café)\n\n' + 'word '.repeat(2000)).slice(0, 6000)
   const v = rig('Vera', { rc: 0, page })
   expect(await v.send(`/md ${URL_}`)).toBe('run')
-  expect(v.calls.map(c => c.what)).toEqual(['react', 'run', 'file'])
+  expect(v.calls.map(c => c.what)).toEqual(['react', 'run', 'file', 'open'])
   const body = page.replace(/\s+$/, '')
   expect(v.calls[2]).toEqual({ what: 'file', chat_id: GROUP, body: page, filename: 'a-long-read-part-1-cafe.md', caption: `A Long Read: Part 1 (Café) · ${body.length.toLocaleString('en-US')} characters`, thread_id: THREAD, reply_to: CMD_ID })
   expect(v.posts().filter(p => p.what === 'post')).toEqual([])
   // Removed after the send.
   expect(existsSync(v.dirs[0])).toBe(false)
-  expect(v.logs[0]).toMatchObject({ posted: 'file', chars: body.length })
+  expect(v.logs[0]).toMatchObject({ posted: 'file', chars: body.length, opened: true })
+  // The page he is sent and the page opened carry the same name.
+  expect(v.calls[3]).toMatchObject({ what: 'open', argv: [OMF_STUB, join(v.wipTmp, 'a-long-read-part-1-cafe.md'), '--clicked', '--quiet'], body: body + '\n' })
   // The bound is the text itself: 4000 characters is a message, 4001 a file.
   expect(MD_TEXT_MAX).toBe(4000)
   const at = rig('Vera', { rc: 0, page: 'x'.repeat(4000) })
@@ -108,7 +129,11 @@ test('md: a page the script cannot read posts one line with its first stderr lin
   const f = rig('Vera', { rc: 1, stderr: '\nError: Failed to fetch https://example.com: 403 Forbidden\n    at parse (/opt/homebrew/lib/defuddle/cli.js:10:3)\n' })
   await f.send(`/md ${URL_}`)
   expect(f.posts()).toEqual([{ what: 'post', chat_id: GROUP, text: 'Could not read that page: Error: Failed to fetch https://example.com: 403 Forbidden', thread_id: THREAD, reply_to: CMD_ID }])
-  expect(f.logs[0]).toMatchObject({ rc: 1, chars: 0, posted: 'line' })
+  expect(f.logs[0]).toMatchObject({ rc: 1, chars: 0, posted: 'line', opened: false })
+  expect(f.logs[0].open_error).toBeUndefined()
+  // No page, nothing to open, nothing written.
+  expect(f.calls.filter(c => c.what === 'open')).toEqual([])
+  expect(existsSync(f.wipTmp)).toBe(false)
   expect(existsSync(f.dirs[0])).toBe(false)
   const u = rig('Vera', { rc: 2, stderr: 'usage: extract-page-text-as-markdown [--keep-links] [--keep-images] [-o FILE] <url>\n' })
   await u.send(`/md ${URL_}`)
@@ -117,6 +142,7 @@ test('md: a page the script cannot read posts one line with its first stderr lin
   const e = rig('Vera', { rc: 0 })
   await e.send(`/md ${URL_}`)
   expect(e.posts().map(p => p.text)).toEqual(['Could not read that page: no text came back.'])
+  expect(e.calls.filter(c => c.what === 'open')).toEqual([])
   expect(mdFailure(124, '', MD_TIMEOUT_MS)).toBe('Could not read that page: no answer in 60 seconds.')
 })
 
@@ -152,7 +178,7 @@ test('md: /md with no link, a file: link, or anything but one web link posts the
     expect(kinds).toEqual({ Vera: 'usage', Grady: 'ignore', Werner: 'ignore', Taiichi: 'ignore', Brody: 'ignore', Maya: 'ignore', Page: 'ignore' })
     expect(rigs.flatMap(x => x.r.calls)).toEqual([{ what: 'post', chat_id: GROUP, text: MD_USAGE, thread_id: THREAD, reply_to: CMD_ID }])
   }
-  expect(MD_USAGE).toBe('Send /md followed by one web link.')
+  expect(MD_USAGE).toBe('Send /md followed by one web link. The page is posted here and opened in Obsidian on maxi.')
   expect(parseMdCommand('/md http://example.com')).toEqual({ url: 'http://example.com' })
 })
 
@@ -205,3 +231,119 @@ test('md: the server plans it before the gate, drops it, and posts plain text wi
   // The agents are told it is the bridge's, not theirs.
   expect(src).toContain('/md <url> is served by the bridge itself')
 })
+
+test('md: a page that came back is written as a real file in WIP/_tmp on maxi and opened in front with --clicked --quiet, after the post as today', async () => {
+  const v = rig('Vera')
+  expect(await v.send(`/md ${URL_}`)).toBe('run')
+  expect(v.calls.map(c => c.what)).toEqual(['react', 'run', 'post', 'open'])
+  const file = join(v.wipTmp, 'a-story.md')
+  // The binary, flags and bound of an omf: tap: he asked for this page now.
+  expect(v.calls[3]).toMatchObject({ what: 'open', argv: [OMF_STUB, file, '--clicked', '--quiet'], body: '# A Story\n\nexample.com\nhttps://example.com/a/story?x=1\n\nThe body.\n' })
+  // One bound for the whole open, the one an omf: tap gets.
+  expect(v.calls[3].timeoutMs as number).toBeLessThanOrEqual(OMF_TIMEOUT_MS)
+  expect(v.calls[3].timeoutMs as number).toBeGreaterThan(OMF_TIMEOUT_MS - 1000)
+  expect(OMF_BIN).toBe('/Users/monty/.local/bin/open-markdown-file')
+  expect(OMF_TIMEOUT_MS).toBe(15000)
+  // A real file that outlives the temp dir, and no temp file left beside it.
+  expect(lstatSync(file).isFile()).toBe(true)
+  expect(existsSync(v.dirs[0])).toBe(false)
+  expect(readdirSync(v.wipTmp)).toEqual(['a-story.md'])
+  expect(v.logs[0]).toMatchObject({ posted: 'text', opened: true })
+  expect(v.logs[0].open_error).toBeUndefined()
+  // One post, the page: success adds no line.
+  expect(v.posts().length).toBe(1)
+
+  // Written before the post, so the watcher has the post's time to see it.
+  const early = rig('Vera')
+  const seenAtPost: boolean[] = []
+  early.deps.post = async () => { seenAtPost.push(existsSync(join(early.wipTmp, 'a-story.md'))) }
+  await early.send(`/md ${URL_}`)
+  expect(seenAtPost).toEqual([true])
+
+  // Not indexed yet: asked again until Obsidian has it, inside the one bound.
+  const notYet = { rc: 1, stderr: 'open-markdown-file: obsidian-cli refused: not in this vault: _tmp/a-story.md\n' }
+  const slow = rig('Vera', { rc: 0, page: '# A Story\n\nThe body.\n', open: [notYet, notYet, { rc: 0 }] })
+  slow.deps.indexPollMs = 20
+  await slow.send(`/md ${URL_}`)
+  expect(slow.calls.map(c => c.what)).toEqual(['react', 'run', 'post', 'open', 'open', 'open'])
+  expect(slow.posts().length).toBe(1)
+  expect(slow.logs[0]).toMatchObject({ opened: true })
+  expect(MD_INDEX_POLL_MS).toBe(500)
+  // Never indexed: it stops at the bound and says the last answer.
+  const never = rig('Vera', { rc: 0, page: '# A Story\n\nThe body.\n', open: [notYet] })
+  never.deps.indexPollMs = 20
+  never.deps.omfTimeoutMs = 300
+  await never.send(`/md ${URL_}`)
+  const tries = never.calls.filter(c => c.what === 'open').length
+  expect(tries).toBeGreaterThan(2)
+  expect(tries).toBeLessThan(20)
+  expect(never.posts()[1].text).toBe(mdOpenFailure('open-markdown-file: obsidian-cli refused: not in this vault: _tmp/a-story.md'))
+
+  // The same page again replaces the real file; a symlink of that name, a
+  // staged view of another document, is never written through or replaced.
+  const target = join(v.base, 'someone-elses.md')
+  writeFileSync(target, 'theirs\n')
+  const again = rig('Vera', { rc: 0, page: '# A Story\n\nnewer\n' })
+  mkdirSync(again.wipTmp, { recursive: true })
+  writeFileSync(join(again.wipTmp, 'a-story.md'), 'older\n')
+  await again.send(`/md ${URL_}`)
+  expect(readFileSync(join(again.wipTmp, 'a-story.md'), 'utf8')).toBe('# A Story\n\nnewer\n')
+  expect(readdirSync(again.wipTmp)).toEqual(['a-story.md'])
+  const linked = rig('Vera', { rc: 0, page: '# A Story\n\nnewer\n' })
+  mkdirSync(linked.wipTmp, { recursive: true })
+  symlinkSync(target, join(linked.wipTmp, 'a-story.md'))
+  await linked.send(`/md ${URL_}`)
+  expect(readFileSync(target, 'utf8')).toBe('theirs\n')
+  expect(lstatSync(join(linked.wipTmp, 'a-story.md')).isSymbolicLink()).toBe(true)
+  expect(readlinkSync(join(linked.wipTmp, 'a-story.md'))).toBe(target)
+  expect(linked.calls.find(c => c.what === 'open')).toMatchObject({ argv: [OMF_STUB, join(linked.wipTmp, 'a-story-2.md'), '--clicked', '--quiet'], body: '# A Story\n\nnewer\n' })
+
+  // Where _tmp is: maxi's own on maxi, maxi's mount from anywhere else.
+  expect(mdWipTmp('maxi', {})).toBe(join(homedir(), 'WIP', '_tmp'))
+  expect(mdWipTmp('mini', {})).toBe('/Volumes/maxi/WIP/_tmp')
+  expect(mdWipTmp('maxi', { TELEGRAM_MD_WIP_TMP: '/x/_tmp' })).toBe('/x/_tmp')
+})
+
+test('md: an opener that exits nonzero, hangs past its bound, or a _tmp it cannot write still posts the page and adds one line saying why, with no path in it', async () => {
+  const bad = rig('Vera', { rc: 0, page: '# A Story\n\nThe body.\n', open: { rc: 1, stderr: 'open-markdown-file: no such file: /Users/monty/WIP/_tmp/a-story.md\n' } })
+  expect(await bad.send(`/md ${URL_}`)).toBe('run')
+  // Any answer but "not in this vault" is final: one attempt.
+  expect(bad.calls.map(c => c.what)).toEqual(['react', 'run', 'post', 'open', 'post'])
+  expect(bad.posts()[0].text).toBe('# A Story\n\nThe body.')
+  expect(bad.posts()[1]).toEqual({ what: 'post', chat_id: GROUP, text: mdOpenFailure('open-markdown-file: no such file:'), thread_id: THREAD, reply_to: CMD_ID })
+  expect(mdOpenFailure('x')).toBe("Couldn't open the page in Obsidian: x")
+  expect(bad.logs[0]).toMatchObject({ posted: 'text', opened: false, open_error: 'open-markdown-file: no such file:' })
+
+  // Hung: killed at its own bound, through the real runner.
+  const dir = mkdtempSync(join(tmpdir(), 'md-open-hang-'))
+  const extract = join(dir, 'extract-page-text-as-markdown')
+  writeFileSync(extract, "#!/bin/sh\nprintf '# A Story\\n\\nThe body.\\n' > \"$2\"\n")
+  const omf = join(dir, 'open-markdown-file')
+  writeFileSync(omf, '#!/bin/sh\nsleep 30\n')
+  chmodSync(extract, 0o755)
+  chmodSync(omf, 0o755)
+  const hung = rig('Vera', undefined, spawnGroupOutput)
+  hung.deps.bin = extract
+  hung.deps.omfBin = omf
+  hung.deps.omfTimeoutMs = 2000
+  const t0 = Date.now()
+  expect(await hung.send(`/md ${URL_}`)).toBe('run')
+  expect(Date.now() - t0).toBeLessThan(6000)
+  expect(hung.posts().map(p => p.text)).toEqual(['# A Story\n\nThe body.', "Couldn't open the page in Obsidian: no answer in 2 seconds"])
+  expect(hung.logs[0]).toMatchObject({ posted: 'text', opened: false, open_error: 'no answer in 2 seconds' })
+
+  // A _tmp that cannot be written (here, a file where the directory goes): no open runs.
+  const nodir = rig('Vera')
+  writeFileSync(join(nodir.base, 'WIP'), 'not a directory\n')
+  await nodir.send(`/md ${URL_}`)
+  expect(nodir.calls.map(c => c.what)).toEqual(['react', 'run', 'post', 'post'])
+  expect(nodir.posts()[1].text).toBe("Couldn't open the page in Obsidian: could not write it to WIP (ENOTDIR)")
+  expect(nodir.logs[0]).toMatchObject({ opened: false, open_error: 'could not write it to WIP (ENOTDIR)' })
+
+  // A post Telegram refuses does not stop the open.
+  const refused = rig('Vera')
+  refused.deps.post = async () => { throw new Error('Bad Request: message thread not found') }
+  await refused.send(`/md ${URL_}`)
+  expect(refused.calls.map(c => c.what)).toEqual(['react', 'run', 'open'])
+  expect(refused.logs[0]).toMatchObject({ sent: false, opened: true })
+}, 15000)

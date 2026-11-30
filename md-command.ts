@@ -28,22 +28,59 @@
  * THE BOUND kills the script's whole process group, so the `defuddle` it
  * runs does not outlive it.
  *
- * One line per command in MD_LOG: the url's host, never the url.
+ * THE OPEN. Grady's BRIEF-md-opens-in-obsidian-2026-11-30 (Monty, FLEET 1656
+ * msg 5245: "ideally you make it open in WIP _tmp folder when on mbp or
+ * maxi"). A page that came back is also written as a real file into
+ * WIP/_tmp on maxi, under the name the document gets, before the post, and
+ * after the post it is opened with `open-markdown-file <file> --clicked
+ * --quiet`, the binary, flags and bound of an omf: tap (omf-tap.ts): he asked
+ * for this page now, so it comes to the front in the active tab. A "not in
+ * this vault" answer (Obsidian has not indexed the new file yet) is asked
+ * again inside that one bound (openStaged). Obsidian runs on maxi, and from
+ * mbp he reaches it through maxi's shared screen, so one open on maxi covers
+ * both.
+ * The post is not replaced: on his phone the text or file in the topic is
+ * still the answer.
+ *   - From maxi the file is written locally; from any other host through
+ *     maxi's mount, and open-markdown-file carries the open to maxi over ssh.
+ *     It is a real file in a vault, so nothing is symlinked and nothing
+ *     dangles once the temp dir is removed.
+ *   - An existing entry of that name in _tmp that is a symlink (a staged view
+ *     of another document) is never written through or replaced: the name
+ *     takes -2, -3. A real file of that name is replaced, since _tmp is
+ *     scratch and the same title is almost always the same page again.
+ *   - A failed write, a nonzero exit or the bound never fails /md: the post
+ *     has already gone, and one more line says the open failed and why, with
+ *     no paths in it.
+ *
+ * One line per command in MD_LOG: the url's host, never the url, and whether
+ * the page was opened (`opened`, with `open_error` when it was not).
  */
 
 import { spawn } from 'child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs'
-import { homedir, tmpdir } from 'os'
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { homedir, hostname, tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { WHO_ANSWERER, type CommandMessage, type OutputRunner } from './invite-excuse.ts'
+import { OMF_BIN, OMF_TIMEOUT_MS, REASON_MAX, failureReason, stripPaths } from './omf-tap.ts'
 
 export const MD_BIN = join(homedir(), '.local', 'bin', 'extract-page-text-as-markdown')
 export const MD_TIMEOUT_MS = 60000
 /** The most a page may be and still be posted as text; Telegram's own limit is 4096. */
 export const MD_TEXT_MAX = 4000
-export const MD_USAGE = 'Send /md followed by one web link.'
+export const MD_USAGE = 'Send /md followed by one web link. The page is posted here and opened in Obsidian on maxi.'
 export const MD_LOG = process.env.TELEGRAM_MD_LOG ?? join(homedir(), '.claude', 'logs', 'bridge-md.jsonl')
 const CAPTION_MAX = 1024
+/** The host whose Obsidian open-markdown-file drives. */
+export const MD_OPEN_HOST = 'maxi'
+/** open-markdown-file's answer for a file Obsidian has not indexed yet (its NOT_INDEXED). */
+export const MD_NOT_INDEXED = 'not in this vault'
+export const MD_INDEX_POLL_MS = 500
+
+/** WIP/_tmp on maxi, as `host` reaches it: local on maxi, maxi's mount anywhere else. TELEGRAM_MD_WIP_TMP over both, for drills. */
+export function mdWipTmp(host: string = hostname().split('.')[0], env: Record<string, string | undefined> = process.env): string {
+  return env.TELEGRAM_MD_WIP_TMP || (host === MD_OPEN_HOST ? join(homedir(), 'WIP', '_tmp') : `/Volumes/${MD_OPEN_HOST}/WIP/_tmp`)
+}
 const RC_TIMEOUT = 124
 const RC_USAGE = 2
 
@@ -118,6 +155,14 @@ export type MdDeps = {
   stderr?: (line: string) => void
   bin?: string
   timeoutMs?: number
+  /** Where the page is written to be opened: WIP/_tmp on maxi (mdWipTmp). */
+  wipTmp?: string
+  /** open-markdown-file (OMF_BIN), run through `run`. */
+  omfBin?: string
+  /** The open's bound, every attempt included (OMF_TIMEOUT_MS). */
+  omfTimeoutMs?: number
+  /** How long to wait before asking again for a page not yet indexed (MD_INDEX_POLL_MS). */
+  indexPollMs?: number
 }
 
 /** The page's title: its `# ` first line, as the script writes it, else the link's host. */
@@ -158,6 +203,46 @@ export function mdFailure(rc: number, stderr: string, timeoutMs: number): string
   if (rc === RC_USAGE) return 'Could not read that page: the extractor refused the link (usage error).'
   const why = firstLine(stderr) ?? `the extractor exited ${rc}`
   return `Could not read that page: ${why.slice(0, 300)}`
+}
+
+/** Makes each hidden temp name unique within this process. */
+let stageSeq = 0
+
+/**
+ * Write the page into `dir` as a real file named `filename`, or `-2`, `-3`
+ * when that name is a symlink or anything but a regular file. Written to a
+ * hidden temp file and renamed into place, so a reader never sees half a page
+ * and a symlink is never written through. Returns the path. Throws when it
+ * cannot write.
+ */
+export function writeMdPage(dir: string, filename: string, text: string): string {
+  mkdirSync(dir, { recursive: true })
+  const stem = filename.replace(/\.md$/, '')
+  let path: string | undefined
+  for (let i = 1; i <= 20 && !path; i++) {
+    const p = join(dir, i === 1 ? filename : `${stem}-${i}.md`)
+    try {
+      if (lstatSync(p).isFile()) path = p
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') path = p
+      else throw e
+    }
+  }
+  if (!path) throw new Error(`no free name for ${filename}`)
+  const tmp = join(dir, `.${filename}.${process.pid}.${++stageSeq}.tmp`)
+  try {
+    writeFileSync(tmp, text.endsWith('\n') ? text : `${text}\n`)
+    renameSync(tmp, path)
+  } catch (e) {
+    try { rmSync(tmp, { force: true }) } catch {}
+    throw e
+  }
+  return path
+}
+
+/** The one line for an open that did not happen; no paths in it. */
+export function mdOpenFailure(why: string): string {
+  return `Couldn't open the page in Obsidian: ${why}`
 }
 
 function hostOf(url: string): string | null {
@@ -202,6 +287,8 @@ export async function runMd(deps: MdDeps, plan: Extract<MdPlan, { kind: 'usage' 
   let posted: MdPosted = 'line'
   let rc: number | null = null
   let chars = 0
+  let opened = false
+  let openError: string | undefined
   try {
     dir = (deps.tempDir ?? (() => mkdtempSync(join(tmpdir(), 'bridge-md-'))))()
     const out = join(dir, 'page.md')
@@ -212,13 +299,25 @@ export async function runMd(deps: MdDeps, plan: Extract<MdPlan, { kind: 'usage' 
       try { text = readFileSync(out, 'utf8').replace(/\s+$/, '') } catch {}
     }
     chars = text.length
+    const title = mdTitle(text, plan.url)
+    // Written before the post, so Obsidian's watcher has the post's time to
+    // see the new file before the open asks for it.
+    const staged = r.rc === 0 && chars > 0 ? stagePage(deps, text, mdFilename(title)) : undefined
     if (r.rc === 0 && chars > 0 && chars <= MD_TEXT_MAX) {
       posted = 'text'
       await send('text', deps.post(plan.chat_id, text, plan.thread_id, plan.message_id))
     } else if (r.rc === 0 && chars > MD_TEXT_MAX) {
       posted = 'file'
-      const title = mdTitle(text, plan.url)
       await send('document', deps.postFile(plan.chat_id, out, mdFilename(title), mdCaption(title, chars), plan.thread_id, plan.message_id))
+    }
+    if (staged) {
+      // The open is added to the post, never in place of it, and never fails it.
+      openError = 'error' in staged ? staged.error : await openStaged(deps, staged.file)
+      opened = openError == null
+      if (openError != null) {
+        stderr(`telegram channel: /md open failed: ${openError}\n`)
+        await send('open failure line', deps.post(plan.chat_id, mdOpenFailure(openError), plan.thread_id, plan.message_id))
+      }
     } else {
       if (r.rc !== 0) stderr(`telegram channel: /md extract failed: rc=${r.rc} ${r.stderr}\n`)
       const line = r.rc === 0 ? 'Could not read that page: no text came back.' : mdFailure(r.rc, r.stderr, timeoutMs)
@@ -234,8 +333,53 @@ export async function runMd(deps: MdDeps, plan: Extract<MdPlan, { kind: 'usage' 
     }
   }
   await seen
-  log({ host: hostOf(plan.url), rc, chars, posted })
+  log({ host: hostOf(plan.url), rc, chars, posted, opened, ...(openError != null ? { open_error: openError } : {}) })
   return posted
+}
+
+/** The page written into WIP/_tmp, or why it could not be, paths removed. Never throws. */
+function stagePage(deps: MdDeps, text: string, filename: string): { file: string } | { error: string } {
+  try {
+    return { file: writeMdPage(deps.wipTmp ?? mdWipTmp(), filename, text) }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    return { error: `could not write it to WIP (${code ?? (stripPaths(String(e)).slice(0, REASON_MAX) || 'unknown error')})` }
+  }
+}
+
+/**
+ * Open the staged page in front. Resolves undefined when it opened, else the
+ * reason, paths removed; never rejects.
+ *
+ * A file written a moment ago may not be in Obsidian's index yet, and
+ * open-markdown-file polls the index only for a symlink it minted itself, not
+ * for a new file already in a vault: it answers "not in this vault" at once.
+ * Its own log on maxi shows a staged link indexed after 0.7 to 1.7 seconds,
+ * and now and then after more than 5. So that one answer is asked again every
+ * MD_INDEX_POLL_MS, and the whole open, every attempt included, is held to the
+ * one bound an omf: tap gets. A refused attempt leaves his workspace as it was
+ * (open-markdown-file checks the file before it touches a tab).
+ */
+async function openStaged(deps: MdDeps, file: string): Promise<string | undefined> {
+  const now = deps.now ?? Date.now
+  const boundMs = deps.omfTimeoutMs ?? OMF_TIMEOUT_MS
+  const pollMs = deps.indexPollMs ?? MD_INDEX_POLL_MS
+  const deadline = now() + boundMs
+  const timedOut = `no answer in ${Math.round(boundMs / 1000)} seconds`
+  for (;;) {
+    const left = deadline - now()
+    if (left <= 0) return timedOut
+    let r: { rc: number; stderr: string }
+    try {
+      r = await deps.run([deps.omfBin ?? OMF_BIN, file, '--clicked', '--quiet'], left)
+    } catch (e) {
+      return `the opener could not run (${stripPaths(String(e)).slice(0, REASON_MAX)})`
+    }
+    if (r.rc === 0) return undefined
+    if (r.rc === RC_TIMEOUT) return timedOut
+    if (!r.stderr.includes(MD_NOT_INDEXED) || deadline - now() <= pollMs) return failureReason(r.rc, r.stderr)
+    await new Promise(res => setTimeout(res, pollMs))
+  }
 }
 
 /** Append one line to the /md log. Never throws. */

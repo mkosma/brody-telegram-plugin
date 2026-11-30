@@ -46,6 +46,11 @@ bridge computes, and a reply from another bot is a would-refuse line, sent.
 Extended for BRIEF-bridge-md-command-2026-11-29 (ids MD*): /md <url> is
 answered by one bridge, from Monty only, for a web link only, as text up to
 4000 characters and as a document past that, in md-command.ts.
+Extended for BRIEF-md-opens-in-obsidian-2026-11-30 (ids MD10-MD15): a page
+/md read is also written as a real file into WIP/_tmp on maxi and opened in
+front with --clicked --quiet, asked again while Obsidian has not indexed it;
+a failed open still posts and adds one line; a symlink in _tmp is never
+written through; the log carries `opened`.
 Extended for BRIEF-ghost-reaction-reaches-page-2026-11-29 (ids GH*): his 👻 in
 the FLEET supergroup is one dispatch to Page from her bridge alone, and no
 session is handed it, in ghost.ts.
@@ -1636,6 +1641,31 @@ REVERTS = [
      "    ? (async () => deps.react(plan.chat_id, plan.message_id!))().catch(",
      "    ? (async () => {})().catch(",
      "md: a short page from Monty posts as plain text on the answerer alone, as a reply to his command, after a \U0001f440"),
+    # BRIEF-md-opens-in-obsidian-2026-11-30 (ids MD10-MD15). Drill: md-command.test.ts.
+    ("MD10", "md opens", "md-command.ts",
+     "      openError = 'error' in staged ? staged.error : await openStaged(deps, staged.file)\n",
+     "      openError = 'error' in staged ? staged.error : undefined\n",
+     'md: a page that came back is written as a real file in WIP/_tmp on maxi and opened in front with --clicked --quiet, after the post as today'),
+    ("MD11", "md open in front", "md-command.ts",
+     "file, '--clicked', '--quiet'], left)",
+     "file, '--quiet'], left)",
+     'md: a page that came back is written as a real file in WIP/_tmp on maxi and opened in front with --clicked --quiet, after the post as today'),
+    ("MD12", "md open failure line", "md-command.ts",
+     "        await send('open failure line', deps.post(plan.chat_id, mdOpenFailure(openError), plan.thread_id, plan.message_id))\n",
+     "",
+     'md: an opener that exits nonzero, hangs past its bound, or a _tmp it cannot write still posts the page and adds one line saying why, with no path in it'),
+    ("MD13", "md no write through", "md-command.ts",
+     "      if (lstatSync(p).isFile()) path = p\n",
+     "      lstatSync(p); path = p\n",
+     'md: a page that came back is written as a real file in WIP/_tmp on maxi and opened in front with --clicked --quiet, after the post as today'),
+    ("MD14", "md open logged", "md-command.ts",
+     "posted, opened, ...(openError",
+     "posted, ...(openError",
+     'md: a page that came back is written as a real file in WIP/_tmp on maxi and opened in front with --clicked --quiet, after the post as today'),
+    ("MD15", "md waits for the index", "md-command.ts",
+     "    if (!r.stderr.includes(MD_NOT_INDEXED) || deadline - now() <= pollMs) return failureReason(r.rc, r.stderr)\n",
+     "    return failureReason(r.rc, r.stderr)\n",
+     'md: a page that came back is written as a real file in WIP/_tmp on maxi and opened in front with --clicked --quiet, after the post as today'),
     # BRIEF-ghost-reaction-reaches-page-2026-11-29: his ghost is one dispatch
     # to Page, from her bridge alone, and no session's turn.
     ("GH1", "ghost Page only", "ghost.ts",
