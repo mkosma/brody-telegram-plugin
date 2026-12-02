@@ -2,7 +2,7 @@
 // has a revert in revert-proofs.py (ids HD*).
 
 import { test, expect } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { planHuddle, parseHuddleCommand, parseHuddleAnswer, runHuddleSection, runHuddleAnswer, chunkLines, unescapeMarkdown, messageLink, HUDDLE_BIN, HUDDLE_TIMEOUT_MS, HUDDLE_ANSWER_TIMEOUT_MS, HUDDLE_MAX_STDOUT, HUDDLE_ANSWER_RE, NOBODY_HERE, HuddlePosts, huddlePostsFile, repliedTo, HUDDLE_POSTS_MAX_AGE_MS, type HuddleDeps, type HuddleMessage } from './huddle.ts'
@@ -296,4 +296,50 @@ test('huddle B2: the record of huddle posts survives a restart, forgets a post a
   expect(new HuddlePosts({ file: () => junk, stderr: () => {} }).has(GROUP, 7)).toBe(true)
   expect(readFileSync(junk, 'utf8').trim().split('\n').length).toBe(1)
   expect(existsSync(`${junk}.tmp`)).toBe(false)
+})
+
+// Grady's BRIEF-daily-blockers-list-2026-12-02, item 3: post-daily-blockers
+// (monty-ops) posts the daily list through Page's bot and appends its id to
+// the answerer's huddle-post file, in the line format `note` writes.
+test("huddle daily: an id another process appended is a huddle post, an unchanged file is not read again, and his numbered reply to it runs huddle answer", async () => {
+  const v = rig('Vera')
+  const DAILY = 6100
+  const line = (id: number) => JSON.stringify({ ts: new Date().toISOString(), chat_id: GROUP, message_id: id }) + '\n'
+  // The bridge has read its file (here: no file yet) before the script posts.
+  expect(v.huddlePosts.has(GROUP, DAILY)).toBe(false)
+  expect(await v.send('4 yes', { reply_to_message: { message_id: DAILY, from: { username: 'MK_PageBot' } } })).toBe('none')
+  expect(v.calls.length).toBe(0)
+  appendFileSync(v.postsFile, line(DAILY))
+  expect(v.huddlePosts.has(GROUP, DAILY)).toBe(true)
+  // His reply by number to the daily post runs huddle answer, with his words.
+  expect(await v.send('4 yes Friday', { reply_to_message: { message_id: DAILY, from: { username: 'MK_PageBot' } } })).toBe('answer')
+  expect(v.calls.map(c => c.argv.slice(1, 4))).toEqual([['answer', '--lines', '4 yes Friday']])
+  // Only the answerer's bridge runs it.
+  const g = rig('Grady')
+  appendFileSync(g.postsFile, line(DAILY))
+  expect(await g.send('4 yes', { reply_to_message: { message_id: DAILY } })).toBe('none')
+  // A file that has not changed is not read again: the same bytes count and
+  // the same modification time, with another id inside, stay unread.
+  // (A whole-second time, which utimes can set again exactly; the miss on an
+  // unknown id makes the bridge read the file as it is now.)
+  const when = new Date(Math.floor(Date.now() / 1000) * 1000 - 5000)
+  utimesSync(v.postsFile, when, when)
+  expect(v.huddlePosts.has(GROUP, 4999)).toBe(false)
+  const before = statSync(v.postsFile)
+  writeFileSync(v.postsFile, readFileSync(v.postsFile, 'utf8').replace(`"message_id":${DAILY}`, `"message_id":${DAILY + 1}`))
+  utimesSync(v.postsFile, when, when)
+  expect([statSync(v.postsFile).size, statSync(v.postsFile).mtimeMs]).toEqual([before.size, before.mtimeMs])
+  expect(v.huddlePosts.has(GROUP, DAILY + 1)).toBe(false)
+  // A changed file is: the next line appended is known, and what was known stays.
+  appendFileSync(v.postsFile, line(DAILY + 2))
+  expect([v.huddlePosts.has(GROUP, DAILY + 2), v.huddlePosts.has(GROUP, DAILY)]).toEqual([true, true])
+  // That read pruned nothing: a line past the age bound, appended by the
+  // other writer, is still in the file, and is no huddle post.
+  const old = JSON.stringify({ ts: new Date(Date.now() - HUDDLE_POSTS_MAX_AGE_MS - 60_000).toISOString(), chat_id: GROUP, message_id: 5000 }) + '\n'
+  appendFileSync(v.postsFile, old)
+  expect(v.huddlePosts.has(GROUP, 5000)).toBe(false)
+  expect(readFileSync(v.postsFile, 'utf8')).toContain('"message_id":5000')
+  // The bridge's own note still lands beside the script's lines.
+  v.huddlePosts.note(GROUP, 9700)
+  expect(readFileSync(v.postsFile, 'utf8').trim().split('\n').map(l => JSON.parse(l).message_id)).toEqual([DAILY + 1, FIRST_POST_ID, DAILY + 2, 5000, 9700])
 })

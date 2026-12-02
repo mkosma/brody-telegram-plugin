@@ -42,7 +42,7 @@
  * `--link` is the t.me link to his message, recorded with the answer.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { repliesToTopicRoot, threadKey, type GateMessage } from './group-gate.ts'
@@ -285,8 +285,11 @@ export type HuddlePostsOpts = {
 /**
  * The ids of the huddle posts this bridge made: one JSON line appended per
  * post, read once, and rewritten without the lines past seven days when any
- * are found on that read. Only the answerer's bridge posts a huddle post, so
- * the file has one writer.
+ * are found on that read. The answerer's bridge is not its only writer:
+ * post-daily-blockers (monty-ops) appends the id of the daily list it posts
+ * through Page's bot, so his reply by number to that post is an answer. On an
+ * id it does not know, `has` reads the file again when it has changed since
+ * the last read, and that read never rewrites it.
  *
  * IT FAILS TOWARD RUNNING NOTHING. A record that cannot be read or written
  * knows no huddle posts, so his numbered reply to one is ordinary chat until
@@ -296,6 +299,8 @@ export type HuddlePostsOpts = {
 export class HuddlePosts {
   private at = new Map<string, number>()
   private loadedFrom: string | undefined
+  /** The file's size and modification time when it was last read. */
+  private readAt: string | undefined
   private complained = false
   constructor(private opts: HuddlePostsOpts) {}
 
@@ -314,6 +319,7 @@ export class HuddlePosts {
     this.loadedFrom = file
     let text = ''
     try {
+      this.readAt = this.stamp(file)
       text = readFileSync(file, 'utf8')
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.complain('unreadable', e)
@@ -339,8 +345,49 @@ export class HuddlePosts {
       } catch (e) {
         this.complain('not pruned', e)
       }
+      this.readAt = this.stamp(file)
     }
     return file
+  }
+
+  /** The file's size and modification time, or undefined when it cannot be read. */
+  private stamp(file: string): string | undefined {
+    try {
+      const s = statSync(file)
+      return `${s.size}/${s.mtimeMs}`
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Take in the lines another process appended (post-daily-blockers, in
+   * monty-ops, notes the daily post's id here). Only when the file has changed
+   * since the last read, and never pruning it: this bridge is not the only
+   * writer, and a rewrite could drop a line appended while it ran.
+   */
+  private reread(): void {
+    const file = this.loadedFrom
+    if (!file) return
+    const stamp = this.stamp(file)
+    if (stamp === undefined || stamp === this.readAt) return
+    this.readAt = stamp
+    let text = ''
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch (e) {
+      this.complain('unreadable', e)
+      return
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      let r: { ts?: unknown; chat_id?: unknown; message_id?: unknown }
+      try { r = JSON.parse(line) } catch { continue }
+      const at = Date.parse(String(r.ts))
+      if (!(at >= 0) || typeof r.message_id !== 'number' || r.chat_id == null) continue
+      const key = `${r.chat_id}/${r.message_id}`
+      if (!this.at.has(key)) this.at.set(key, at)
+    }
   }
 
   note(chat_id: string, message_id: number): void {
@@ -358,7 +405,9 @@ export class HuddlePosts {
 
   has(chat_id: string, message_id: number): boolean {
     this.load()
-    const at = this.at.get(`${chat_id}/${message_id}`)
+    const key = `${chat_id}/${message_id}`
+    if (!this.at.has(key)) this.reread()
+    const at = this.at.get(key)
     return at != null && at >= this.now() - HUDDLE_POSTS_MAX_AGE_MS
   }
 }

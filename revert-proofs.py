@@ -37,6 +37,9 @@ Extended for BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28
 for a bot is a mention, and `huddle answer` runs only on what can answer a
 huddle. It supersedes item 4 of the presence spec, so D3, D3w, D3s, D4 and
 D4b (a mention invites) are gone, and D5 proves the wake on a mention.
+Extended for BRIEF-daily-blockers-list-2026-12-02, item 3 (ids DB*): a huddle
+post id another process appended is known on the next miss, an unchanged file
+is not read again, and that read prunes nothing, in huddle.ts.
 Extended for BRIEF-bridge-reads-the-open-button-store-on-maxi-2026-11-29
 (ids OM*): the omf: tap reads the store on maxi from any host, an unreadable
 store is not an expired link, and the target is rewritten for this host.
@@ -722,6 +725,19 @@ REVERTS = [
      "  return join(dir, `${bot}.huddle-posts.ndjson`)\n",
      "  return join(dir, `${bot}.huddle-posts.jsonl`)\n",
      "huddle B2: the record of huddle posts survives a restart, forgets a post after 7 days, and is no post log"),
+    # BRIEF-daily-blockers-list-2026-12-02, item 3 (huddle.ts)
+    ("DB1", "daily: read again on a miss", "huddle.ts",
+     "    if (!this.at.has(key)) this.reread()\n",
+     "",
+     "huddle daily: an id another process appended is a huddle post, an unchanged file is not read again, and his numbered reply to it runs huddle answer"),
+    ("DB2", "daily: unchanged file not read", "huddle.ts",
+     "    if (stamp === undefined || stamp === this.readAt) return\n",
+     "    if (stamp === undefined) return\n",
+     "huddle daily: an id another process appended is a huddle post, an unchanged file is not read again, and his numbered reply to it runs huddle answer"),
+    ("DB3", "daily: the second read prunes nothing", "huddle.ts",
+     "    if (!this.at.has(key)) this.reread()\n",
+     "    if (!this.at.has(key)) { this.loadedFrom = undefined; this.load() }\n",
+     "huddle daily: an id another process appended is a huddle post, an unchanged file is not read again, and his numbered reply to it runs huddle answer"),
     ("B2w", "huddle: record wiring", "server.ts",
      "  posted: (chat_id, message_id) => huddlePosts.note(chat_id, message_id),\n",
      "",
