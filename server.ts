@@ -43,8 +43,8 @@ import { type GroupPolicy } from './group-gate.ts'
 import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
 import { relayTags, RelayLimiter, spawnRunner, readRoster, type RelayRequest } from './tag-relay.ts'
 import {
-  parseAlertTap, serveAlertTap, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog,
-  type AlertTapDeps, type ThumbsDownDeps, type ReactionLogDeps,
+  parseAlertTap, serveAlertTap, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog, linkEntities,
+  type AlertTapDeps, type ThumbsDownDeps, type ReactionLogDeps, type SendOpts,
 } from './alert-tap.ts'
 import { handleGhost, appendGhostLog, readPageTopicNames, type GhostDeps } from './ghost.ts'
 import { TopicTitles } from './topic-titles.ts'
@@ -990,10 +990,14 @@ const omfLookupDeps: TapLookupDeps = {
 
 // Alert buttons (al:, aw:) and the thumbs-down hand-off: alert-tap.ts.
 // Posts are logged like the bridge's other own posts when the chat is a group.
-const alertSend = async (chat_id: string, text: string, opts: { thread_id?: number; reply_to?: number }) => {
+const alertSend = async (chat_id: string, text: string, opts: SendOpts) => {
+  // A trailing link (the line a Talk tap leaves under an alert) is an entity
+  // on the text's last words: no parse mode, so nothing in the text is markup.
+  const entities = linkEntities(text, opts.link)
   const sent = await bot.api.sendMessage(chat_id, text, {
     ...(opts.thread_id != null ? { message_thread_id: opts.thread_id } : {}),
     ...(opts.reply_to != null ? { reply_parameters: { message_id: opts.reply_to, allow_sending_without_reply: true } } : {}),
+    ...(entities ? { entities, link_preview_options: { is_disabled: true } } : {}),
     ...exempt('tap-answer'),
   })
   if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false }))

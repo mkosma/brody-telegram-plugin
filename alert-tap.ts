@@ -26,6 +26,17 @@
  *   aw:<verb>:<id>          an aged wait  verb: dn sm nn tk
  * "Open doc" is not here: it is an ordinary omf: button.
  *
+ * A TALK TAP ON AN ALERT LEAVES A LINK WHERE HE TAPPED (Grady's
+ * BRIEF-below-p0-alert-one-link-no-buttons-2026-12-02, part C). The talk post
+ * goes to Alerts resolution, a topic he is not looking at when he taps, so
+ * the tap looked like it did nothing (Monty, FLEET 1671 msg 5988). After that
+ * post the bridge replies to the alert, in the topic where he tapped:
+ * "<Owner> is on this in Alerts resolution", the last two words a link to the
+ * post just made. When the talk post itself went under the alert there is
+ * nothing to point at and no line is posted; when it failed, the line says
+ * so. A repeated tap on the same alert within 10 minutes posts no second
+ * line. See postTalkLine.
+ *
  * EVERY TAP IS LOGGED with the alert key and the button, one JSON line, and so
  * is every reaction from him on an alert (`button: "reaction:<emoji>"`). A
  * wait counts as having reached Monty only when he taps one of its buttons
@@ -50,6 +61,8 @@ export const TOAST_MAX = 200
 /** The agent a thumbs-down goes to. */
 export const THUMBS_DOWN_TO = 'Grady'
 export const ALERT_TOPICS = ['p0_alerts', 'fleet_notifications'] as const
+/** A second Talk tap on one alert inside this window posts no second line under it. */
+export const TALK_LINE_QUIET_MS = 10 * 60_000
 
 /** Like tag-relay's Runner, with stdout: the command's answer is on it. */
 export type OutRunner = (argv: string[], stdin: string | undefined, timeoutMs: number) => Promise<{ rc: number; stdout: string; stderr: string }>
@@ -116,10 +129,19 @@ export function readTopics(file: string = TOPICS_FILE, read: (f: string) => stri
 
 export type Sent = { message_id: number }
 
+/** `link`: the text ENDS in `link.text`, and those words are a link to `link.url`. */
+export type SendOpts = { thread_id?: number; reply_to?: number; link?: { text: string; url: string } }
+/** What was last said under one alert after a Talk tap, and when. */
+export type TalkLineMemo = Map<string, { at: number; said: 'on-it' | 'failed' }>
+/** One bridge process, one memo: a restart forgets it, which costs one extra line at most. */
+const TALK_LINES: TalkLineMemo = new Map()
+
 export type AlertTapDeps = {
   run: OutRunner
-  /** Post into a chat; thread and reply target are optional. */
-  send: (chat_id: string, text: string, opts: { thread_id?: number; reply_to?: number }) => Promise<Sent>
+  /** Post into a chat; thread, reply target and a trailing link are optional. */
+  send: (chat_id: string, text: string, opts: SendOpts) => Promise<Sent>
+  /** The lines already left under alerts by Talk taps. Defaults to this process's own. */
+  talkLines?: TalkLineMemo
   topics: () => Topics | undefined
   /** The tag relay: delivers a post that tags another agent's bot to that agent. */
   relay?: (req: { chat_id: string; thread_id?: number; posts: Array<{ message_id: number; text: string }> }) => unknown
@@ -185,7 +207,10 @@ export async function serveAlertTap(deps: AlertTapDeps, tap: AlertTap, msg: Tapp
         await deps.send(msg.chat_id, answer.reply, { thread_id: msg.thread_id, reply_to: msg.message_id })
       }
       if (answer.talk?.owner && msg.chat_id) {
-        await postTalk(deps, { owner: answer.talk.owner, text: answer.talk.text ?? '' }, msg)
+        const talked = await postTalkAt(deps, { owner: answer.talk.owner, text: answer.talk.text ?? '' }, msg)
+        // An alert's Talk tap leaves a line where he tapped. An aged wait is
+        // not an alert and keeps what it did before.
+        if (tap.kind === 'al') await postTalkLine(deps, answer.talk.owner, talked, msg, now())
       }
     } catch (e) {
       deps.stderr(`alert tap: follow-up post failed: ${e}\n`)
@@ -209,6 +234,14 @@ export function ownerBot(owner: string): string | undefined {
  * the alert itself. The tap never ends in silence for want of a topic.
  */
 export async function postTalk(deps: AlertTapDeps, talk: { owner: string; text: string }, msg: TappedMessage): Promise<'resolution' | 'under-alert' | 'failed'> {
+  return (await postTalkAt(deps, talk, msg)).where
+}
+
+/** Where a talk post went, and the post itself when it went to Alerts resolution. */
+export type Talked = { where: 'resolution' | 'under-alert' | 'failed'; post?: { chat_id: string; thread_id: number; message_id: number } }
+
+/** postTalk, and where its post is: what postTalkLine links. */
+export async function postTalkAt(deps: AlertTapDeps, talk: { owner: string; text: string }, msg: TappedMessage): Promise<Talked> {
   const bot = ownerBot(talk.owner)
   const text = `${bot ? `@${bot}` : talk.owner} Monty wants to talk about this alert: ${talk.text}`
   const topics = deps.topics()
@@ -217,22 +250,86 @@ export async function postTalk(deps: AlertTapDeps, talk: { owner: string; text: 
     try {
       const sent = await deps.send(topics.chat_id, text, { thread_id: thread })
       deps.relay?.({ chat_id: topics.chat_id, thread_id: thread, posts: [{ message_id: sent.message_id, text }] })
-      return 'resolution'
+      return { where: 'resolution', post: { chat_id: topics.chat_id, thread_id: thread, message_id: sent.message_id } }
     } catch (e) {
       deps.stderr(`alert tap: the post into Alerts resolution was refused, replying under the alert instead: ${e}\n`)
     }
   } else {
     deps.stderr('alert tap: no Alerts resolution topic in Page\'s topic record; replying under the alert instead\n')
   }
-  if (!msg.chat_id) return 'failed'
+  if (!msg.chat_id) return { where: 'failed' }
   try {
     const sent = await deps.send(msg.chat_id, text, { thread_id: msg.thread_id, reply_to: msg.message_id })
     deps.relay?.({ chat_id: msg.chat_id, thread_id: msg.thread_id, posts: [{ message_id: sent.message_id, text }] })
-    return 'under-alert'
+    return { where: 'under-alert' }
   } catch (e) {
     deps.stderr(`alert tap: talk post not sent: ${e}\n`)
+    return { where: 'failed' }
+  }
+}
+
+/**
+ * The Telegram entity that makes the trailing words of `text` a link, for the
+ * sender to pass as `entities`. Offsets are UTF-16 code units, which is what
+ * a JS string's length counts. Nothing when the text does not end in the
+ * link's words: a link is never put on words the caller did not name.
+ */
+export function linkEntities(text: string, link?: { text: string; url: string }): Array<{ type: 'text_link'; offset: number; length: number; url: string }> | undefined {
+  if (!link || !link.text || !link.url || !text.endsWith(link.text)) return undefined
+  return [{ type: 'text_link', offset: text.length - link.text.length, length: link.text.length, url: link.url }]
+}
+
+/** The t.me link of a post in a supergroup topic, or undefined for a chat that has none (a DM). */
+export function postLink(post: { chat_id: string; thread_id?: number; message_id: number }): string | undefined {
+  const m = /^-100(\d+)$/.exec(post.chat_id)
+  if (!m) return undefined
+  return `https://t.me/c/${m[1]}/${post.thread_id != null ? `${post.thread_id}/` : ''}${post.message_id}`
+}
+
+/**
+ * After a Talk tap on an alert: one line in the topic where he tapped, as a
+ * reply to the alert, so the tap visibly did something there.
+ *
+ *   resolution   "<Owner> is on this in Alerts resolution", the last two words
+ *                linked to the talk post just made
+ *   under-alert  nothing: the talk post is already under the alert
+ *   failed       "<Owner> wasn't told: the post in Alerts resolution failed"
+ *
+ * A REPEATED TAP WITHIN 10 MINUTES POSTS NO SECOND LINE. The talk post is
+ * still made each time; only this line is held, and only while it would say
+ * the same thing again: a tap that fails after one that worked, or works
+ * after one that failed, is news and is said. The memo is written only once
+ * a line has gone out, so a line that could not be posted is tried again on
+ * the next tap.
+ *
+ * Returns what it did, and never throws: a line that cannot be posted is
+ * reported on stderr and the tap's answer stands.
+ */
+export async function postTalkLine(deps: AlertTapDeps, owner: string, talked: Talked, msg: TappedMessage, at: Date): Promise<'posted' | 'held' | 'none' | 'failed'> {
+  if (talked.where === 'under-alert' || !msg.chat_id || msg.message_id == null) return 'none'
+  const said = talked.where === 'resolution' ? 'on-it' : 'failed'
+  const memo = deps.talkLines ?? TALK_LINES
+  const t = at.getTime()
+  for (const [k, v] of memo) if (t - v.at >= TALK_LINE_QUIET_MS) memo.delete(k)
+  const key = `${msg.chat_id}/${msg.message_id}`
+  const last = memo.get(key)
+  if (last && last.said === said && t - last.at < TALK_LINE_QUIET_MS) return 'held'
+  const url = talked.post ? postLink(talked.post) : undefined
+  const text = said === 'on-it'
+    ? `${owner} is on this in Alerts resolution`
+    : `${owner} wasn't told: the post in Alerts resolution failed`
+  try {
+    await deps.send(msg.chat_id, text, {
+      thread_id: msg.thread_id,
+      reply_to: msg.message_id,
+      ...(said === 'on-it' && url ? { link: { text: 'Alerts resolution', url } } : {}),
+    })
+  } catch (e) {
+    deps.stderr(`alert tap: the line under the alert was not posted: ${e}\n`)
     return 'failed'
   }
+  memo.set(key, { at: t, said })
+  return 'posted'
 }
 
 // --- thumbs-down ---------------------------------------------------------------

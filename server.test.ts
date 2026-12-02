@@ -2296,7 +2296,8 @@ test("everyone D17: a peer bot's @everyone, or anyone else's, carries no tag", (
 // record and log: nothing here runs fleet-andon, dispatch or Telegram.
 import {
   parseAlertTap, tapArgv, parseAnswer, serveAlertTap, postTalk, handleThumbsDown, logAlertReaction, readTopics, ownerBot,
-  FLEET_ANDON_BIN, AGED_WAIT_BIN, type AlertTapDeps, type ThumbsDownDeps, type ReactionLogDeps, type Topics,
+  postTalkAt, postTalkLine, postLink, linkEntities, TALK_LINE_QUIET_MS,
+  FLEET_ANDON_BIN, AGED_WAIT_BIN, type AlertTapDeps, type ThumbsDownDeps, type ReactionLogDeps, type Topics, type SendOpts,
 } from './alert-tap.ts'
 
 const TOPICS_ALL: Topics = { chat_id: '-1009', owner: 'Page', threads: { p0_alerts: 1670, fleet_notifications: 1671, alerts_resolution: 1700 } }
@@ -2304,23 +2305,33 @@ const TOPICS_NO_RES: Topics = { chat_id: '-1009', owner: 'Page', threads: { p0_a
 
 function alertHarness(answer: Record<string, unknown> | undefined, topics: Topics | null = TOPICS_ALL, rc = 0) {
   const runs: string[][] = []
-  const sends: Array<{ chat_id: string; text: string; thread_id?: number; reply_to?: number }> = []
+  const sends: Array<{ chat_id: string; text: string } & SendOpts> = []
   const relays: Array<{ chat_id: string; thread_id?: number; text: string }> = []
   const logs: Array<Record<string, unknown>> = []
   let refuse: number | undefined
+  let failNext = 0
+  let clock = new Date('2026-11-21T12:00:00Z')
   const deps: AlertTapDeps = {
     run: async argv => { runs.push(argv); return { rc, stdout: answer ? JSON.stringify(answer) + '\n' : '', stderr: answer ? '' : 'boom\n' } },
     send: async (chat_id, text, opts) => {
       if (refuse != null && opts.thread_id === refuse) throw new Error('refused')
+      if (failNext > 0) { failNext--; throw new Error('refused') }
       sends.push({ chat_id, text, ...opts }); return { message_id: 900 + sends.length }
     },
+    // Its own memo, so one test's line never holds another's: they all tap message 55.
+    talkLines: new Map(),
     topics: () => topics ?? undefined,
     relay: req => { relays.push({ chat_id: req.chat_id, thread_id: req.thread_id, text: req.posts[0].text }) },
     log: e => { logs.push(e) },
     stderr: () => {},
-    now: () => new Date('2026-11-21T12:00:00Z'),
+    now: () => clock,
   }
-  return { deps, runs, sends, relays, logs, refuseThread: (t: number) => { refuse = t } }
+  return {
+    deps, runs, sends, relays, logs,
+    refuseThread: (t: number | undefined) => { refuse = t },
+    failSends: (n: number) => { failNext = n },
+    later: (ms: number) => { clock = new Date(clock.getTime() + ms) },
+  }
 }
 const TAPPED = { chat_id: '-1009', thread_id: 1670, message_id: 55, user_id: '6324582303' }
 const al = (verb: string) => parseAlertTap(`al:${verb}:mini:0123456789ab`)!
@@ -2366,10 +2377,105 @@ test('alert tap: Talk posts in Alerts resolution tagging the owner and relays th
   const h = alertHarness({ ok: true, key: 'k:1', button: 'talk', toast: 'Asking Vera.', talk: { owner: 'Vera', text: 'Vera is down (mini)' } })
   const served = await serveAlertTap(h.deps, al('tk'), TAPPED)
   await served.after
-  expect(h.sends).toEqual([{ chat_id: '-1009', text: '@MK_VeraBot Monty wants to talk about this alert: Vera is down (mini)', thread_id: 1700 }])
+  expect(h.sends[0]).toEqual({ chat_id: '-1009', text: '@MK_VeraBot Monty wants to talk about this alert: Vera is down (mini)', thread_id: 1700 })
   expect(h.relays).toEqual([{ chat_id: '-1009', thread_id: 1700, text: '@MK_VeraBot Monty wants to talk about this alert: Vera is down (mini)' }])
   expect(ownerBot('Vera')).toBe('MK_VeraBot')
   expect(ownerBot('not a name')).toBeUndefined()
+})
+
+// --- a Talk tap leaves a link where he tapped ------------------------------------
+// Grady's BRIEF-below-p0-alert-one-link-no-buttons-2026-12-02, part C.
+const TALK = { ok: true, key: 'k:1', button: 'talk', toast: 'Asking Vera.', talk: { owner: 'Vera', text: 'Vera is down (mini)' } }
+const TALK_POST = '@MK_VeraBot Monty wants to talk about this alert: Vera is down (mini)'
+
+test('talk line: after the post in Alerts resolution, one reply under the alert links that post', async () => {
+  const h = alertHarness(TALK)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  expect(h.sends).toEqual([
+    { chat_id: '-1009', text: TALK_POST, thread_id: 1700 },
+    // In the topic where he tapped, replying to the alert; the talk post was message 901.
+    { chat_id: '-1009', text: 'Vera is on this in Alerts resolution', thread_id: 1670, reply_to: 55, link: { text: 'Alerts resolution', url: 'https://t.me/c/9/1700/901' } },
+  ])
+  // The line tags nobody, so it is not relayed: only the talk post is.
+  expect(h.relays.length).toBe(1)
+})
+
+test('talk line: the link is an entity on the last two words, and only on words the text ends in', () => {
+  const text = 'Vera is on this in Alerts resolution'
+  expect(linkEntities(text, { text: 'Alerts resolution', url: 'https://t.me/c/9/1700/901' })).toEqual([
+    { type: 'text_link', offset: text.length - 'Alerts resolution'.length, length: 'Alerts resolution'.length, url: 'https://t.me/c/9/1700/901' },
+  ])
+  expect(text.slice(text.length - 17)).toBe('Alerts resolution')
+  expect(linkEntities(text, undefined)).toBeUndefined()
+  expect(linkEntities('Vera was not told', { text: 'Alerts resolution', url: 'https://t.me/c/9/1700/901' })).toBeUndefined()
+  expect(postLink({ chat_id: '-1004286764447', thread_id: 1879, message_id: 5991 })).toBe('https://t.me/c/4286764447/1879/5991')
+  expect(postLink({ chat_id: '-1009', message_id: 7 })).toBe('https://t.me/c/9/7')
+  // A direct chat has no link anyone can open.
+  expect(postLink({ chat_id: '6324582303', message_id: 7 })).toBeUndefined()
+})
+
+test('talk line: a talk post that went under the alert is already there, so nothing more is posted', async () => {
+  for (const topics of [TOPICS_NO_RES, null]) {
+    const h = alertHarness(TALK, topics)
+    await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+    expect(h.sends).toEqual([{ chat_id: '-1009', text: TALK_POST, thread_id: 1670, reply_to: 55 }])
+  }
+  // The same when Alerts resolution refused the post and it fell back.
+  const h = alertHarness(TALK)
+  h.refuseThread(1700)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  expect(h.sends.map(s => s.text)).toEqual([TALK_POST])
+  expect(await postTalkLine(h.deps, 'Vera', { where: 'under-alert' }, TAPPED, new Date())).toBe('none')
+})
+
+test('talk line: a talk post that failed everywhere leaves a line saying so, with no link', async () => {
+  const h = alertHarness(TALK)
+  h.failSends(2)            // the post into Alerts resolution, then the reply under the alert
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  expect(h.sends).toEqual([{ chat_id: '-1009', text: "Vera wasn't told: the post in Alerts resolution failed", thread_id: 1670, reply_to: 55 }])
+  expect((await postTalkAt(alertHarness(undefined, null).deps, { owner: 'Vera', text: 'x' }, { user_id: '1' })).where).toBe('failed')
+})
+
+test('talk line: a repeated tap within 10 minutes posts no second line', async () => {
+  const h = alertHarness(TALK)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  h.later(TALK_LINE_QUIET_MS - 1000)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  // The owner is asked both times; he is told once.
+  expect(h.sends.map(s => s.thread_id)).toEqual([1700, 1670, 1700])
+  expect(h.sends.filter(s => s.text === 'Vera is on this in Alerts resolution').length).toBe(1)
+  // MUST-ALLOW: once the 10 minutes have passed, a tap says it again, linking the newest post.
+  h.later(2000)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  expect(h.sends.map(s => s.thread_id)).toEqual([1700, 1670, 1700, 1700, 1670])
+  expect(h.sends[4].link?.url).toBe('https://t.me/c/9/1700/904')
+})
+
+test('talk line: the 10 minutes are per alert and per outcome, and a line that was not posted holds nothing', async () => {
+  const h = alertHarness(TALK)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  // MUST-ALLOW: another alert's tap, in the same minute, gets its own line.
+  await (await serveAlertTap(h.deps, al('tk'), { ...TAPPED, message_id: 56 })).after
+  expect(h.sends.filter(s => s.reply_to === 56 && s.link).length).toBe(1)
+  // MUST-ALLOW: a tap that fails after one that worked is news, and is said.
+  h.failSends(2)
+  await (await serveAlertTap(h.deps, al('tk'), TAPPED)).after
+  expect(h.sends[h.sends.length - 1].text).toBe("Vera wasn't told: the post in Alerts resolution failed")
+  // A line whose own post was refused is tried again on the next tap.
+  const g = alertHarness(TALK)
+  g.refuseThread(1670)
+  expect((await serveAlertTap(g.deps, al('tk'), TAPPED)).ok).toBe(true)
+  await new Promise(r => setTimeout(r, 0))
+  expect(g.sends.map(s => s.thread_id)).toEqual([1700])
+  g.refuseThread(undefined)
+  await (await serveAlertTap(g.deps, al('tk'), TAPPED)).after
+  expect(g.sends.map(s => s.thread_id)).toEqual([1700, 1700, 1670])
+})
+
+test('talk line: an aged wait is not an alert, and its Talk tap posts what it did before', async () => {
+  const h = alertHarness(TALK)
+  await (await serveAlertTap(h.deps, parseAlertTap('aw:tk:abcdef12')!, TAPPED)).after
+  expect(h.sends).toEqual([{ chat_id: '-1009', text: TALK_POST, thread_id: 1700 }])
 })
 
 test('alert tap: Talk with no Alerts resolution topic replies under the alert', async () => {
