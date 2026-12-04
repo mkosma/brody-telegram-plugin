@@ -1761,6 +1761,18 @@ REVERTS = [
      "  if (forced === 'poll' || forced === 'tools') return { role: forced }\n",
      "",
      "channel role: TELEGRAM_CHANNEL_ROLE=tools serves tools only under a claude with the channel"),
+    ("CR9", "channel role", "channel-role.ts",
+     "  if (base(argv[0]) === 'claude' || VERSIONED.test(argv[0])) return true\n",
+     "  if (base(argv[0]) === 'claude') return true\n",
+     "channel role: under a versioned claude binary with no channel, itself under a channel session, the bridge serves tools only and the session's poller survives"),
+    ("CR10", "channel role", "channel-role.ts",
+     "  if (base(argv[0]) === 'claude' || VERSIONED.test(argv[0])) return true\n",
+     "  if (base(argv[0]) === 'claude') return true\n",
+     "channel role: what counts as claude, and what names the channel"),
+    ("CR11", "channel role", "channel-role.ts",
+     "const VERSIONED = /\\/claude\\/versions\\/\\d+(\\.\\d+)*$/\n",
+     "const VERSIONED = /\\/versions\\/\\d+(\\.\\d+)*$/\n",
+     "channel role: what counts as claude, and what names the channel"),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)

@@ -9,7 +9,7 @@
 // so the server reads a real process table and finds a real ancestor.
 
 import { test, expect, afterAll, setDefaultTimeout } from 'bun:test'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, symlinkSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { TAIL_FLEET_POSTS_BIN } from './peer-posts.ts'
@@ -96,9 +96,10 @@ function newHome() {
 }
 
 // The real server.ts under a fake `claude` launched with `argv`. `before` runs
-// in that same `claude`, ahead of the server.
-function startBridge(h: ReturnType<typeof newHome>, apiRoot: string, argv: string[], opts: { env?: Record<string, string>; before?: string; name?: string } = {}) {
-  const script = fakeClaude(join(h.home, opts.name ?? 'session'), `${opts.before ?? ''}\nbun "$SERVER_TS"`)
+// in that same `claude`, ahead of the server. `run` is the command that starts
+// the server, when something stands between it and that `claude`.
+function startBridge(h: ReturnType<typeof newHome>, apiRoot: string, argv: string[], opts: { env?: Record<string, string>; before?: string; name?: string; run?: string } = {}) {
+  const script = fakeClaude(join(h.home, opts.name ?? 'session'), `${opts.before ?? ''}\n${opts.run ?? 'bun "$SERVER_TS"'}`)
   const p = Bun.spawn([script, ...argv], {
     env: {
       PATH: process.env.PATH ?? '/usr/bin:/bin',
@@ -266,6 +267,33 @@ test('channel role: a holder under this server\'s own channel session is replace
   expect(pidIn(h.pidFile)).toBe(String(await bridge.serverPid()))
 })
 
+// What the client spawns for itself: no `claude` in its argv[0], which is the
+// installed binary. Here that binary is bash under the same kind of path, so ps
+// shows `<dir>/claude/versions/9.9.9 -c ... --bg-spare ...`.
+test('channel role: under a versioned claude binary with no channel, itself under a channel session, the bridge serves tools only and the session\'s poller survives', async () => {
+  const stub = startStub()
+  const h = newHome()
+  const versions = join(h.home, 'share', 'claude', 'versions')
+  mkdirSync(versions, { recursive: true })
+  const binary = join(versions, '9.9.9')
+  symlinkSync('/bin/bash', binary)
+  const bridge = startBridge(h, stub.url, CHANNEL_ARGV, {
+    before: `sleep 300 >/dev/null 2>&1 &\necho $! > "${h.pidFile}"`,
+    run: `"${binary}" -c 'bun "$SERVER_TS"; exit $?' --bg-spare /tmp/spare.claim.sock`,
+  })
+  const holder = Number(await until(() => pidIn(h.pidFile)))
+  cleanups.push(() => kill9(holder))
+  const spare = await until(() => childrenOf(bridge.session).find(c => c !== holder))
+  cleanups.push(() => { for (const c of childrenOf(spare)) kill9(c) })
+  expect(Bun.spawnSync(['ps', '-o', 'command=', '-p', String(spare)]).stdout.toString()).toStartWith(`${binary} -c `)
+  await bridge.handshake()
+  await until(() => bridge.stderr().includes(`telegram channel: tools only, session ${spare} has no server:telegram channel\n`))
+  await expectToolsOnly(stub, bridge, h)
+  expect(pidIn(h.pidFile)?.trim()).toBe(String(holder))
+  expect(alive(holder)).toBe(true)
+  expect(bridge.stderr()).not.toContain('replacing stale poller')
+})
+
 test('channel role: TELEGRAM_CHANNEL_ROLE=poll polls under a claude with no channel', async () => {
   const stub = startStub()
   const h = newHome()
@@ -300,6 +328,16 @@ test('channel role: what counts as claude, and what names the channel', () => {
   expect(isClaude(argv('/Users/monty/.local/bin/claude daemon run --origin transient'))).toBe(true)
   expect(isClaude(argv('node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/claude --channels server:telegram'))).toBe(true)
   expect(isClaude(argv('bun run /x/claude'))).toBe(true)
+  // A session the client spawned for itself, as ps showed one on maxi.
+  expect(isClaude(argv('/Users/monty/.local/share/claude/versions/2.1.336 --bg-spare /tmp/cc-daemon-501/x/spare/3212e44a.claim.sock'))).toBe(true)
+  expect(isClaude(argv('/x/claude/versions/3'))).toBe(true)
+  // A versioned path of something else, or one that is not a version.
+  expect(isClaude(argv('/Users/monty/.local/share/node/versions/2.1.336 --bg-spare'))).toBe(false)
+  expect(isClaude(argv('/opt/notclaude/versions/2.1.336'))).toBe(false)
+  expect(isClaude(argv('versions/2.1.336'))).toBe(false)
+  expect(isClaude(argv('/x/claude/versions/2.1.336/bin/helper'))).toBe(false)
+  expect(isClaude(argv('/x/claude/versions/latest'))).toBe(false)
+  expect(isClaude(argv('/x/claude/versions/2..1'))).toBe(false)
   // The shell that launched it, the server, and the desktop app are not it.
   expect(isClaude(WRAPPER)).toBe(false)
   expect(isClaude(SERVER)).toBe(false)

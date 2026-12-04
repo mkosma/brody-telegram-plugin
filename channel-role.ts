@@ -23,13 +23,19 @@ export const MAX_LEVELS = 8
 
 const base = (s: string) => s.slice(s.lastIndexOf('/') + 1)
 
-// The Claude Code client: `claude ...`, or an interpreter running a script of
-// that name (`node /path/to/claude ...`). Only the token straight after the
-// interpreter counts, so `zsh -c claude ...`, the shell that launched it, is
-// not one.
+// A session the client spawns for itself runs as the installed binary, not as
+// `claude`: on maxi, 2026-12-04, a spare's argv[0] was
+// /Users/monty/.local/share/claude/versions/2.1.336.
+const VERSIONED = /\/claude\/versions\/\d+(\.\d+)*$/
+
+// The Claude Code client: `claude ...`, its versioned binary
+// (`.../claude/versions/2.1.336 ...`), or an interpreter running a script
+// named `claude` (`node /path/to/claude ...`). Only the token straight after
+// the interpreter counts, so `zsh -c claude ...`, the shell that launched it,
+// is not one.
 export function isClaude(argv: string[]): boolean {
   if (!argv.length) return false
-  if (base(argv[0]) === 'claude') return true
+  if (base(argv[0]) === 'claude' || VERSIONED.test(argv[0])) return true
   if (!INTERPRETERS.has(base(argv[0]))) return false
   const script = base(argv[0]) === 'bun' && argv[1] === 'run' ? argv[2] : argv[1]
   return script !== undefined && base(script) === 'claude'
