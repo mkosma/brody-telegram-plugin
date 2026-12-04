@@ -60,6 +60,7 @@ import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound
 import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
+import { decideRole, liveHolderSession } from './channel-role.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -104,20 +105,38 @@ if (!TOKEN) {
 const INBOX_DIR = join(STATE_DIR, 'inbox')
 const PID_FILE = join(STATE_DIR, 'bot.pid')
 
+// Is this server its session's channel (channel-role.ts)? Only the server of a
+// `claude` launched with the server:telegram channel polls. Under a `claude`
+// without it (a spare, a second session in the same home) nothing polled could
+// reach the session, so this one serves tools only: it leaves bot.pid, its
+// holder and poll.heartbeat alone, and never calls getUpdates.
+const channelRole = decideRole(process.env, process.ppid)
+if (channelRole.log) process.stderr.write(channelRole.log + '\n')
+let POLLS = channelRole.role === 'poll'
+
 // Telegram allows exactly one getUpdates consumer per token. If a previous
 // session crashed (SIGKILL, terminal closed) its server.ts grandchild can
 // survive as an orphan and hold the slot forever, so every new session sees
-// 409 Conflict. Kill any stale holder before we start polling.
+// 409 Conflict. Kill a stale holder before we start polling, and only a stale
+// one: a holder that a live channel session owns keeps the bot.
 mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
-try {
-  const stale = parseInt(readFileSync(PID_FILE, 'utf8'), 10)
-  if (stale > 1 && stale !== process.pid) {
-    process.kill(stale, 0)
-    process.stderr.write(`telegram channel: replacing stale poller pid=${stale}\n`)
-    process.kill(stale, 'SIGTERM')
-  }
-} catch {}
-writeFileSync(PID_FILE, String(process.pid))
+if (POLLS) {
+  try {
+    const stale = parseInt(readFileSync(PID_FILE, 'utf8'), 10)
+    if (stale > 1 && stale !== process.pid) {
+      process.kill(stale, 0)
+      const live = liveHolderSession(stale, channelRole.session)
+      if (live !== null) {
+        process.stderr.write(`telegram channel: bot held by live channel session ${live}, not taking it\n`)
+        POLLS = false
+      } else {
+        process.stderr.write(`telegram channel: replacing stale poller pid=${stale}\n`)
+        process.kill(stale, 'SIGTERM')
+      }
+    }
+  } catch {}
+}
+if (POLLS) writeFileSync(PID_FILE, String(process.pid))
 
 // Last-resort safety net — without these the process dies silently on any
 // unhandled promise rejection. With them it logs and keeps serving tools.
@@ -1879,6 +1898,16 @@ bot.api.config.use(async (prev, method, payload, signal) => {
 // (MCP stdin keeps it running). Outbound tools kept working but the bot was
 // deaf to inbound messages until a full restart.
 void (async () => {
+  if (!POLLS) {
+    // Tools only: no poll, no peer posts, no pin sweep. The tools still need
+    // the bot's name for the post log, which a poller learns in onStart.
+    await clientInitialized
+    if (shuttingDown) return
+    try { botUsername = (await bot.api.getMe()).username } catch (err) {
+      process.stderr.write(`telegram channel: tools only, could not read the bot's name: ${err}\n`)
+    }
+    return
+  }
   if (!(await clientInitialized)) {
     process.stderr.write(
       `telegram channel: client sent no initialized within ${INIT_WAIT_MS}ms, polling anyway\n`,

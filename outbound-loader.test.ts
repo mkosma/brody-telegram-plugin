@@ -269,6 +269,9 @@ async function startBridge(stub: ReturnType<typeof startStub>, outbound: string)
       HOME: home,
       TELEGRAM_STATE_DIR: state,
       TELEGRAM_BOT_TOKEN: TOKEN,
+      // These tests assert the poller. Run by an agent, the nearest `claude` above
+      // has no channel, and the server would serve tools only (channel-role.ts).
+      TELEGRAM_CHANNEL_ROLE: 'poll',
       TELEGRAM_API_ROOT: stub.url,
       TELEGRAM_TEE_DIR: join(home, 'tee'),
       TELEGRAM_HUDDLE_LINKS: join(home, 'no-links.json'),

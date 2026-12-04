@@ -72,6 +72,10 @@ Extended for BRIEF-bridge-refuses-a-markdown-link-sent-as-plain-text-2026-11-30
 (ids PT*): reply and edit_message refuse a markdown link in a plain-text text,
 outside code, and send nothing; markdownv2 is not checked, in
 plain-text-links.ts.
+Extended for BRIEF-bridge-polls-only-in-its-channel-session-2026-12-04 (ids
+CR*): the bridge polls only under a `claude` launched with the server:telegram
+channel, kills the holder of bot.pid only when no other live channel session
+owns it, and TELEGRAM_CHANNEL_ROLE overrides the walk, in channel-role.ts.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -1724,6 +1728,39 @@ REVERTS = [
      "no escaping needed). A link in a plain-text message is refused; use markdownv2.\",\n          },\n        },\n        required: ['chat_id', 'message_id', 'text'],",
      "no escaping needed).\",\n          },\n        },\n        required: ['chat_id', 'message_id', 'text'],",
      "end to end, plain-text links: the format of reply and edit_message says a link in plain text is refused"),
+    # BRIEF-bridge-polls-only-in-its-channel-session-2026-12-04
+    ("CR1", "channel role", "server.ts",
+     "let POLLS = channelRole.role === 'poll'\n",
+     "let POLLS = true\n",
+     "channel role: under a claude with no server:telegram channel the bridge never polls, leaves bot.pid and its holder alone, and reply still posts"),
+    ("CR2", "channel role", "channel-role.ts",
+     "    if (namesChannel(near.proc.argv)) return { role: 'poll', session: near.proc.pid }\n",
+     "",
+     "channel role: under a claude launched with --dangerously-load-development-channels server:telegram the bridge polls and writes bot.pid"),
+    ("CR3", "channel role", "server.ts",
+     "        process.kill(stale, 'SIGTERM')\n",
+     "",
+     "channel role: an orphaned holder is killed and replaced"),
+    ("CR4", "channel role", "channel-role.ts",
+     "  if (near.kind !== 'found' || !namesChannel(near.proc.argv)) return null\n",
+     "  if (near.kind !== 'found') return null\n",
+     "channel role: a holder whose claude has no channel is killed and replaced"),
+    ("CR5", "channel role", "server.ts",
+     "      if (live !== null) {\n",
+     "      if (false) {\n",
+     "channel role: a holder under a live channel session is not killed, and the new server serves tools only"),
+    ("CR6", "channel role", "channel-role.ts",
+     "  if (near.proc.pid === ownSession) return null\n",
+     "",
+     "channel role: a holder under this server's own channel session is replaced, as on a reconnect"),
+    ("CR7", "channel role", "channel-role.ts",
+     "  if (forced === 'poll' || forced === 'tools') return { role: forced }\n",
+     "",
+     "channel role: TELEGRAM_CHANNEL_ROLE=poll polls under a claude with no channel"),
+    ("CR8", "channel role", "channel-role.ts",
+     "  if (forced === 'poll' || forced === 'tools') return { role: forced }\n",
+     "",
+     "channel role: TELEGRAM_CHANNEL_ROLE=tools serves tools only under a claude with the channel"),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)

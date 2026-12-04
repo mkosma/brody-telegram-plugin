@@ -269,6 +269,9 @@ function startBridge(apiRoot: string, prepare: (home: string) => void = () => {}
       AGENT_CLASS: agent,
       TELEGRAM_STATE_DIR: state,
       TELEGRAM_BOT_TOKEN: TOKEN,
+      // These tests assert the poller. Run by an agent, the nearest `claude` above
+      // has no channel, and the server would serve tools only (channel-role.ts).
+      TELEGRAM_CHANNEL_ROLE: 'poll',
       TELEGRAM_API_ROOT: apiRoot,
       TELEGRAM_TEE_DIR: join(home, 'tee'),
       MONTY_REACTIONS_BIN: join(home, 'bin', 'monty-reactions'),
