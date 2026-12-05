@@ -91,16 +91,34 @@ export function repliesToTopicRoot(message: GateMessage | undefined): boolean {
 }
 
 /**
+ * A capitalized word directly before the name is the first word of a sentence
+ * as often as it is a first name: "OK Grady" and "Yes Page" are his words to
+ * Grady and Page. These are the sentence words, and after one of them the
+ * name still counts.
+ */
+export const SENTENCE_WORDS = ['Ok', 'OK', 'Okay', 'Yes', 'No', 'Hey', 'Hi', 'Thanks', 'Thank', 'So', 'And', 'But', 'Also', 'Please', 'Now', 'Then', 'Well', 'Sure', 'Right']
+
+/**
  * His name for this bridge's agent, as a whole word and in the name's own
  * case: `Werner what do you think?`, `ask Page.` and `Werner's point` match
  * for Werner and Page; `page`, `this page`, `Pages` and `x@Page.com` do not.
  * `@Werner` is a tag, not this. No pattern for an unverified name, nor for
  * one that does not open with a capital: a name written all in lower case
  * would be an ordinary word.
+ *
+ * BRIEF-bridge-a-name-in-a-full-name-is-no-mention-2026-12-05: the name
+ * inside a person's full name is no mention. `Patrick Page`, `Grady Booch`
+ * and `a Vera Wang dress` do not match: a capitalized word one space before
+ * the name (unless it is one of SENTENCE_WORDS), or one space after it, makes
+ * it a full name. A comma, a colon or the end of a sentence after the name
+ * ends the name, so `Maya, Angelou is...` and `Page. What's open?` match.
  */
 export function bareNamePattern(agent: string | undefined): RegExp | undefined {
   if (!agent || !/^[A-Z][A-Za-z0-9]*$/.test(agent)) return undefined
-  return new RegExp(`(^|[^\\w@])${agent}(?![\\w])`)
+  const notSentenceWord = `(?!(?:${SENTENCE_WORDS.join('|')}) )`
+  const notAfterFirstName = `(?<!(?<![\\w@])${notSentenceWord}[A-Z]\\w* )`
+  const notBeforeLastName = `(?! [A-Z])`
+  return new RegExp(`(^|[^\\w@])${notAfterFirstName}${agent}(?![\\w])${notBeforeLastName}`)
 }
 
 /** Why a message is a mention of this bot: the `addressed` an agent is told. */

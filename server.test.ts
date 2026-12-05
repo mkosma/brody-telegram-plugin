@@ -1430,6 +1430,41 @@ test('mention A3: "this page is wrong" mentions nobody; "Page, look at this" men
   expect(g.post({ text: 'Page, look at this' })).toEqual({ decision: 'deliver', addressed: 'name' })
 })
 
+test('mention A6: a bot\'s name inside a person\'s full name is no mention', () => {
+  const said = (agent: string, text: string) => mentionReason({ text }, `MK_${agent}Bot`, undefined, agent, true)
+  // 532 msg 6877, in Maya's topic: the actor Patrick Page reached Page as a mention.
+  const fullNames: [string, string][] = [
+    ['Page', 'OMG yes Patrick Page was unreal'],
+    ['Page', 'Jimmy Page'],
+    ['Grady', 'Grady Booch taught'],
+    ['Vera', 'a Vera Wang dress'],
+    ['Maya', 'Maya Angelou wrote'],
+    ['Brody', 'Adrien Brody was'],
+  ]
+  for (const [agent, t] of fullNames) expect([t, said(agent, t)]).toEqual([t, undefined])
+  const mentions: [string, string][] = [
+    ['Page', "Page, what's open?"],
+    ['Werner', 'Werner what do you think?'],
+    ['Grady', 'thanks Grady'],
+    ['Grady', 'OK Grady'],
+    ['Page', 'Yes Page'],
+    ['Maya', 'Hey Maya, play something'],
+    ['Vera', 'ask Vera.'],
+    ['Page', 'Page'],
+    // A comma or the end of a sentence after the name ends the name.
+    ['Maya', 'Maya, Angelou is a poet'],
+    ['Page', "Page. What's open?"],
+    // A full name elsewhere in the message does not hide a mention.
+    ['Page', "Jimmy Page was great. Page, what's open?"],
+  ]
+  for (const [agent, t] of mentions) expect([t, said(agent, t)]).toEqual([t, 'name'])
+  expect(said('Page', 'this page is wrong')).toBeUndefined()
+  // Through the gate, as Page's bridge decides it in a topic she is absent from.
+  const g = mentionRig({ agent: 'Page' })
+  expect(g.post({ text: 'OMG yes Patrick Page was unreal' })).toEqual({ decision: 'drop' })
+  expect(g.post({ text: 'Yes Page' })).toEqual({ decision: 'deliver', addressed: 'name' })
+})
+
 test('mention A4: a peer bot\'s post containing "Werner" delivers nothing to an absent Werner, and nobody but Monty mentions by name', () => {
   // A peer bot, a bot wearing Monty's id, and a person outside the top-level allowFrom.
   for (const from of [{ id: 333, is_bot: true }, { id: MONTY, is_bot: true }, { id: 222 }]) {

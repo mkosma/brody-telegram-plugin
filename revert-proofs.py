@@ -76,6 +76,9 @@ Extended for BRIEF-bridge-polls-only-in-its-channel-session-2026-12-04 (ids
 CR*): the bridge polls only under a `claude` launched with the server:telegram
 channel, kills the holder of bot.pid only when no other live channel session
 owns it, and TELEGRAM_CHANNEL_ROLE overrides the walk, in channel-role.ts.
+Extended for BRIEF-bridge-a-name-in-a-full-name-is-no-mention-2026-12-05 (ids
+FN*): a bot's name inside a person's full name is no mention, and a sentence
+word before the name is not a first name, in group-gate.ts.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -682,17 +685,30 @@ REVERTS = [
      "  if (nameMentionPattern(agent)?.test(text)) return 'name'\n",
      "mention A2: his name for a bot, as a plain word, delivers to that bot alone with addressed=\"name\", and invites nobody"),
     ("MA3", "name case", "group-gate.ts",
-     "  return new RegExp(`(^|[^\\\\w@])${agent}(?![\\\\w])`)\n",
-     "  return new RegExp(`(^|[^\\\\w@])${agent}(?![\\\\w])`, 'i')\n",
+     "  return new RegExp(`(^|[^\\\\w@])${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}`)\n",
+     "  return new RegExp(`(^|[^\\\\w@])${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}`, 'i')\n",
      "mention A3: \"this page is wrong\" mentions nobody; \"Page, look at this\" mentions Page"),
     ("MA3w", "name whole word", "group-gate.ts",
-     "  return new RegExp(`(^|[^\\\\w@])${agent}(?![\\\\w])`)\n",
+     "  return new RegExp(`(^|[^\\\\w@])${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}`)\n",
      "  return new RegExp(agent)\n",
      "mention A3: \"this page is wrong\" mentions nobody; \"Page, look at this\" mentions Page"),
     ("MA3c", "name needs capital", "group-gate.ts",
      "  if (!agent || !/^[A-Z][A-Za-z0-9]*$/.test(agent)) return undefined\n",
      "  if (!agent || !/^[A-Za-z][A-Za-z0-9]*$/.test(agent)) return undefined\n",
      "mention A3: \"this page is wrong\" mentions nobody; \"Page, look at this\" mentions Page"),
+    # BRIEF-bridge-a-name-in-a-full-name-is-no-mention-2026-12-05 (ids FN*).
+    ("FN1", "full name: first name before", "group-gate.ts",
+     "  const notAfterFirstName = `(?<!(?<![\\\\w@])${notSentenceWord}[A-Z]\\\\w* )`\n",
+     "  const notAfterFirstName = ''\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN2", "full name: last name after", "group-gate.ts",
+     "  const notBeforeLastName = `(?! [A-Z])`\n",
+     "  const notBeforeLastName = ''\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN3", "full name: sentence words", "group-gate.ts",
+     "  const notSentenceWord = `(?!(?:${SENTENCE_WORDS.join('|')}) )`\n",
+     "  const notSentenceWord = ''\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
     ("MA4", "name: not a bot", "inbound-gate.ts",
      "  if (!from || from.is_bot) return false\n",
      "  if (!from) return false\n",
