@@ -79,6 +79,8 @@ owns it, and TELEGRAM_CHANNEL_ROLE overrides the walk, in channel-role.ts.
 Extended for BRIEF-bridge-a-name-in-a-full-name-is-no-mention-2026-12-05 (ids
 FN*): a bot's name inside a person's full name is no mention, and a sentence
 word before the name is not a first name, in group-gate.ts.
+FN4-FN9 are Grady's ruling on it: "I", an all-caps word and another agent's
+name are never half of a person's name, and a greeting is a sentence word.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -702,12 +704,37 @@ REVERTS = [
      "  const notAfterFirstName = ''\n",
      "mention A6: a bot's name inside a person's full name is no mention"),
     ("FN2", "full name: last name after", "group-gate.ts",
-     "  const notBeforeLastName = `(?! [A-Z])`\n",
+     "  const notBeforeLastName = `(?! (?!(?:${notLastNames.join('|')})(?!\\\\w))[A-Z])`\n",
      "  const notBeforeLastName = ''\n",
      "mention A6: a bot's name inside a person's full name is no mention"),
     ("FN3", "full name: sentence words", "group-gate.ts",
-     "  const notSentenceWord = `(?!(?:${SENTENCE_WORDS.join('|')}) )`\n",
+     "  const notSentenceWord = `(?!(?:${notFirstNames.join('|')}) )`\n",
      "  const notSentenceWord = ''\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    # Grady's ruling on the same brief: what is never half of a person's name.
+    ("FN4", "after name: I", "group-gate.ts",
+     "  const notLastNames = ['I', ALL_CAPS, ...FLEET_AGENTS]\n",
+     "  const notLastNames = [ALL_CAPS, ...FLEET_AGENTS]\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN5", "after name: all caps", "group-gate.ts",
+     "  const notLastNames = ['I', ALL_CAPS, ...FLEET_AGENTS]\n",
+     "  const notLastNames = ['I', ...FLEET_AGENTS]\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN6", "after name: an agent", "group-gate.ts",
+     "  const notLastNames = ['I', ALL_CAPS, ...FLEET_AGENTS]\n",
+     "  const notLastNames = ['I', ALL_CAPS]\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN7", "before name: all caps", "group-gate.ts",
+     "  const notFirstNames = [...SENTENCE_WORDS, ALL_CAPS, ...FLEET_AGENTS]\n",
+     "  const notFirstNames = [...SENTENCE_WORDS, ...FLEET_AGENTS]\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN8", "before name: an agent", "group-gate.ts",
+     "  const notFirstNames = [...SENTENCE_WORDS, ALL_CAPS, ...FLEET_AGENTS]\n",
+     "  const notFirstNames = [...SENTENCE_WORDS, ALL_CAPS]\n",
+     "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN9", "greetings are sentence words", "group-gate.ts",
+     "'Right', 'Morning', 'Evening', 'Afternoon', 'Night', 'Good', 'Great', 'Perfect', 'Agreed', 'Dear', 'Cool', 'Nice', 'Done']\n",
+     "'Right']\n",
      "mention A6: a bot's name inside a person's full name is no mention"),
     ("MA4", "name: not a bot", "inbound-gate.ts",
      "  if (!from || from.is_bot) return false\n",

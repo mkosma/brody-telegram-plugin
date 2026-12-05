@@ -93,10 +93,23 @@ export function repliesToTopicRoot(message: GateMessage | undefined): boolean {
 /**
  * A capitalized word directly before the name is the first word of a sentence
  * as often as it is a first name: "OK Grady" and "Yes Page" are his words to
- * Grady and Page. These are the sentence words, and after one of them the
- * name still counts.
+ * Grady and Page, and so are a greeting ("Morning Grady") and an
+ * acknowledgment ("Great Page thanks"). These are the sentence words, and
+ * after one of them the name still counts.
  */
-export const SENTENCE_WORDS = ['Ok', 'OK', 'Okay', 'Yes', 'No', 'Hey', 'Hi', 'Thanks', 'Thank', 'So', 'And', 'But', 'Also', 'Please', 'Now', 'Then', 'Well', 'Sure', 'Right']
+export const SENTENCE_WORDS = ['Ok', 'OK', 'Okay', 'Yes', 'No', 'Hey', 'Hi', 'Thanks', 'Thank', 'So', 'And', 'But', 'Also', 'Please', 'Now', 'Then', 'Well', 'Sure', 'Right', 'Morning', 'Evening', 'Afternoon', 'Night', 'Good', 'Great', 'Perfect', 'Agreed', 'Dear', 'Cool', 'Nice', 'Done']
+
+/**
+ * The fleet's agents, from the roster in FLEET.md (monty-ops ai/FLEET.md,
+ * operating rule 1). Another agent's name beside this one is a second agent
+ * addressed, never half of a person's name: "Vera Grady Page please weigh
+ * in" mentions all three. A constant, not $FLEET_HANDOFF_AGENTS: the name
+ * rule must read the same on every bridge, whatever its environment holds.
+ */
+export const FLEET_AGENTS = ['Vera', 'Werner', 'Maya', 'Taiichi', 'Grady', 'Brody', 'Page']
+
+/** An all-caps word of two or more letters (FYI, OK, PR, OMG) is no part of a person's name. */
+const ALL_CAPS = '[A-Z]{2,}'
 
 /**
  * His name for this bridge's agent, as a whole word and in the name's own
@@ -112,12 +125,20 @@ export const SENTENCE_WORDS = ['Ok', 'OK', 'Okay', 'Yes', 'No', 'Hey', 'Hi', 'Th
  * the name (unless it is one of SENTENCE_WORDS), or one space after it, makes
  * it a full name. A comma, a colon or the end of a sentence after the name
  * ends the name, so `Maya, Angelou is...` and `Page. What's open?` match.
+ *
+ * Grady's ruling on the same brief (a missed mention costs more than a
+ * misrouted one): the word after the name is no last name when it is `I`, an
+ * all-caps word or another agent's name (`Werner I need your read`, `Grady
+ * FYI the build is red`), and the word before it is no first name when it is
+ * an all-caps word or another agent's name (`OMG Page what is open`).
  */
 export function bareNamePattern(agent: string | undefined): RegExp | undefined {
   if (!agent || !/^[A-Z][A-Za-z0-9]*$/.test(agent)) return undefined
-  const notSentenceWord = `(?!(?:${SENTENCE_WORDS.join('|')}) )`
+  const notFirstNames = [...SENTENCE_WORDS, ALL_CAPS, ...FLEET_AGENTS]
+  const notLastNames = ['I', ALL_CAPS, ...FLEET_AGENTS]
+  const notSentenceWord = `(?!(?:${notFirstNames.join('|')}) )`
   const notAfterFirstName = `(?<!(?<![\\w@])${notSentenceWord}[A-Z]\\w* )`
-  const notBeforeLastName = `(?! [A-Z])`
+  const notBeforeLastName = `(?! (?!(?:${notLastNames.join('|')})(?!\\w))[A-Z])`
   return new RegExp(`(^|[^\\w@])${notAfterFirstName}${agent}(?![\\w])${notBeforeLastName}`)
 }
 

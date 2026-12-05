@@ -1456,6 +1456,17 @@ test('mention A6: a bot\'s name inside a person\'s full name is no mention', () 
     ['Page', "Page. What's open?"],
     // A full name elsewhere in the message does not hide a mention.
     ['Page', "Jimmy Page was great. Page, what's open?"],
+    // Grady's ruling: "I", an all-caps word and another agent's name are no last name.
+    ['Werner', 'Werner I need your read on this'],
+    ['Grady', 'Grady FYI the build is red'],
+    ['Vera', 'Vera Grady Page please weigh in'],
+    // ...and an all-caps word, another agent's name and a greeting are no first name.
+    ['Grady', 'Vera Grady Page please weigh in'],
+    ['Page', 'Vera Grady Page please weigh in'],
+    ['Page', 'OMG Page what is open'],
+    ['Page', 'FYI Page'],
+    ['Grady', 'Morning Grady'],
+    ['Page', 'Great Page thanks'],
   ]
   for (const [agent, t] of mentions) expect([t, said(agent, t)]).toEqual([t, 'name'])
   expect(said('Page', 'this page is wrong')).toBeUndefined()
