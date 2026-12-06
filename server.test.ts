@@ -77,7 +77,7 @@ import { mkdtempSync, existsSync, statSync as fsStat } from 'fs'
 import { tmpdir } from 'os'
 import * as realFs from 'fs'
 import { runReply, runEditMessage } from './outbound.ts'
-import { makeTee, teeInbound, type TeeFs } from './post-log.ts'
+import { makeTee, teeInbound, outEntry, type TeeFs } from './post-log.ts'
 
 const GROUP = '-1004286764447'
 const DM = '8123456789'
@@ -181,6 +181,57 @@ test('outbound log: edit_message writes one line with edit:true', async () => {
   const got = lines(join(dir, 'MK_TestBot.jsonl'))
   expect(got.length).toBe(1)
   expect(got[0]).toMatchObject({ dir: 'out', message_id: 42, thread_id: 39, text: 'revised', edit: true })
+})
+
+// Amendment 2026-12-06 to SPEC-bridge-tee-topic-gate-tag-relay-2026-11-09: the
+// tee records each outbound message's buttons. A copy button's text stays out.
+test('outbound log: a reply with an omf: button and a copy button tees both, and the copy text is absent', async () => {
+  const dir = teeDir()
+  const COPY = 'bin/run-the-thing --flag-value-xyz'
+  const markup = { inline_keyboard: [
+    [{ text: 'Open', callback_data: 'omf:abc123', style: 'primary' }],
+    [{ text: 'Copy it', copy_text: { text: COPY } }],
+  ] }
+  await runReply(replyDeps(stubApi().api, makeTee({ dir, bot: () => 'MK_TestBot' }), 4096),
+    { chat_id: GROUP, text: 'a post', reply_markup: markup })
+  const raw = readFileSync(join(dir, 'MK_TestBot.jsonl'), 'utf8')
+  expect(raw).not.toContain(COPY)
+  const [line] = lines(join(dir, 'MK_TestBot.jsonl'))
+  expect(line.buttons).toEqual([
+    { row: 0, text: 'Open', data: 'omf:abc123' },
+    { row: 1, text: 'Copy it', data: 'copy' },
+  ])
+})
+
+test('outbound log: a reply with no markup tees no buttons key', async () => {
+  const dir = teeDir()
+  await runReply(replyDeps(stubApi().api, makeTee({ dir, bot: () => 'MK_TestBot' }), 4096),
+    { chat_id: GROUP, text: 'plain' })
+  const [line] = lines(join(dir, 'MK_TestBot.jsonl'))
+  expect('buttons' in line).toBe(false)
+})
+
+test('outbound log: a multi-chunk reply tees the keyboard on its first chunk only', async () => {
+  const dir = teeDir()
+  await runReply(replyDeps(stubApi().api, makeTee({ dir, bot: () => 'MK_TestBot' })),
+    { chat_id: GROUP, text: 'aaaaaaaaaabbbbbbbbbbcc', reply_markup: { inline_keyboard: [[{ text: 'Ok', callback_data: 'omf:x' }]] } })
+  const got = lines(join(dir, 'MK_TestBot.jsonl'))
+  expect(got.length).toBe(3)
+  expect(got[0].buttons).toEqual([{ row: 0, text: 'Ok', data: 'omf:x' }])
+  expect('buttons' in got[1]).toBe(false)
+  expect('buttons' in got[2]).toBe(false)
+})
+
+test('outbound log: an edit that sets a markup tees the new set with edit:true', () => {
+  const dir = teeDir()
+  const tee = makeTee({ dir, bot: () => 'MK_TestBot' })
+  tee(outEntry({ chat_id: GROUP, message_id: 42, text: 'revised', edit: true,
+    reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: 'omf:y' }], [{ text: 'No', callback_data: 'omf:n' }]] } }))
+  const [line] = lines(join(dir, 'MK_TestBot.jsonl'))
+  expect(line).toMatchObject({ edit: true, message_id: 42, buttons: [
+    { row: 0, text: 'Yes', data: 'omf:y' },
+    { row: 1, text: 'No', data: 'omf:n' },
+  ] })
 })
 
 test('outbound log: rotates to .1 at the size cap', async () => {

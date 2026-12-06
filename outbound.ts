@@ -491,6 +491,8 @@ type SentPost = {
   reply_to?: number
   entities?: Sent['entities']
   file?: boolean
+  /** The keyboard this chunk was sent with: the first chunk only. The post log keeps its buttons. */
+  reply_markup?: unknown
 }
 
 // Telegram caps messages at 4096 chars. Split long replies, preferring
@@ -622,6 +624,7 @@ export async function runReply(
           text: chunks[i],
           entities: sent.entities,
           ...(shouldReplyTo ? { reply_to } : {}),
+          ...(chunkKeyboard ? { reply_markup: chunkKeyboard } : {}),
         })
       }
     } catch (err) {
@@ -663,6 +666,7 @@ export async function runReply(
     if (isGroupChatId(chat_id)) {
       const entries = posts.map(p => outEntry({
         chat_id, thread_id: message_thread_id, message_id: p.message_id, reply_to: p.reply_to, text: p.text, edit: false,
+        reply_markup: p.reply_markup,
       }))
       const writeAll = () => { for (const e of entries) safeTee(deps.tee, e) }
       // Relay only a reply that went out whole, and only its text.
