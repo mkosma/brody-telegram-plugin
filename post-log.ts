@@ -88,6 +88,35 @@ export function safeTee(tee: Tee | undefined, entry: Record<string, unknown>): v
   try { tee(entry) } catch {}
 }
 
+/**
+ * One button as the log keeps it. `data` is the callback_data Telegram was
+ * sent, or "copy" for a copy_text button. The copied text is never written:
+ * it is a command for Monty, and it stays out of the record.
+ */
+export type TeeButton = { row: number; text: string; data: string | null }
+
+/**
+ * The buttons of an outbound message's reply_markup, one entry per button in
+ * row order (`row` is the 0-based index of its row). No markup, or a markup
+ * with no buttons, is undefined: the caller writes no `buttons` key then.
+ */
+export function teeButtons(markup: unknown): TeeButton[] | undefined {
+  const rows = (markup as { inline_keyboard?: unknown } | undefined)?.inline_keyboard
+  if (!Array.isArray(rows)) return undefined
+  const out: TeeButton[] = []
+  rows.forEach((row, r) => {
+    if (!Array.isArray(row)) return
+    for (const b of row as Array<Record<string, unknown> | undefined>) {
+      if (!b) continue
+      const data = b.copy_text !== undefined
+        ? 'copy'
+        : typeof b.callback_data === 'string' ? b.callback_data : null
+      out.push({ row: r, text: String(b.text ?? ''), data })
+    }
+  })
+  return out.length ? out : undefined
+}
+
 export function outEntry(p: {
   chat_id: string
   thread_id?: number
@@ -95,7 +124,10 @@ export function outEntry(p: {
   reply_to?: number
   text: string
   edit: boolean
+  /** The reply_markup the message was sent (or edited) with, if any. */
+  reply_markup?: unknown
 }): Record<string, unknown> {
+  const buttons = teeButtons(p.reply_markup)
   return {
     ts: new Date().toISOString(),
     dir: 'out',
@@ -105,6 +137,7 @@ export function outEntry(p: {
     reply_to: p.reply_to ?? null,
     text: p.text,
     edit: p.edit,
+    ...(buttons ? { buttons } : {}),
   }
 }
 
