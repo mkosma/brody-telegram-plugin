@@ -43,7 +43,7 @@ import { type GroupPolicy } from './group-gate.ts'
 import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
 import { relayTags, RelayLimiter, spawnRunner, readRoster, type RelayRequest } from './tag-relay.ts'
 import {
-  parseAlertTap, serveAlertTap, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog, linkEntities,
+  parseAlertTap, serveAlertTap, markAcknowledged, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog, linkEntities,
   type AlertTapDeps, type ThumbsDownDeps, type ReactionLogDeps, type SendOpts,
 } from './alert-tap.ts'
 import { handleGhost, appendGhostLog, readPageTopicNames, type GhostDeps } from './ghost.ts'
@@ -1112,7 +1112,15 @@ bot.on('callback_query:data', async ctx => {
     })
     await ctx.answerCallbackQuery({ text: served.toast }).catch(() => {})
     void served.after
-    if (served.ok) void markTap()
+    if (served.ok && alertTap.kind === 'al' && alertTap.verb === 'ga') {
+      // Got it is not a choice to freeze: the post keeps its line and loses
+      // only this button, so Talk and Downgrade stay where they are.
+      const tappedText = tapped && 'text' in tapped ? tapped.text : undefined
+      void markAcknowledged(
+        { edit: (text, markup) => ctx.editMessageText(text, { reply_markup: markup as never, ...exempt('tap-answer') }), stderr: s => process.stderr.write(s) },
+        tappedMarkup, raw, tappedText, served.acknowledged,
+      )
+    } else if (served.ok) void markTap()
     return
   }
 

@@ -19,10 +19,14 @@
  *     talk?:  { owner: string, text: string } }  // "Talk to <owner>"
  *
  * Callback data, 64 bytes at most:
- *   al:<verb>:<host>:<id>   an alert      verb: dg tk ig s1 s4 s9 fx
+ *   al:<verb>:<host>:<id>   an alert      verb: dg tk ig s1 s4 s9 fx ga
  *                           dg is Downgrade to P2, the one choice on a P0 post
  *                           since 2026-11-23; ig, s1, s4, s9 and fx stay served
  *                           for posts sent before then and for alerts below P0
+ *                           ga is Got it on a P0 post (2026-12-07): the same
+ *                           ack the phone's Got it writes, so its pushes stop.
+ *                           The post keeps its line, gains "Acknowledged <h:mma>"
+ *                           and loses only this button (markAcknowledged)
  *   aw:<verb>:<id>          an aged wait  verb: dn sm nn tk
  * "Open doc" is not here: it is an ordinary omf: button.
  *
@@ -71,7 +75,7 @@ export type AlertTap =
   | { kind: 'al'; verb: string; host: string; id: string }
   | { kind: 'aw'; verb: string; id: string }
 
-const AL_VERBS = new Set(['dg', 'ig', 's1', 's4', 's9', 'fx', 'tk'])
+const AL_VERBS = new Set(['dg', 'ig', 's1', 's4', 's9', 'fx', 'tk', 'ga'])
 const AW_VERBS = new Set(['dn', 'sm', 'nn', 'tk'])
 
 /** Parse callback data. Anything that is not exactly one of the two forms is not ours. */
@@ -96,6 +100,8 @@ export type TapAnswer = {
   button?: string
   reply?: string
   talk?: { owner?: string; text?: string }
+  /** Got it: the line the post gains ("Acknowledged 7:02p"). */
+  acknowledged?: string
 }
 
 /** The command's last JSON line, or undefined when it printed none. */
@@ -169,7 +175,7 @@ function clip(s: string, max: number): string {
  * `after` is the follow-up work (the fix reply, the talk post), which the
  * caller runs without making him wait on it.
  */
-export async function serveAlertTap(deps: AlertTapDeps, tap: AlertTap, msg: TappedMessage): Promise<{ toast: string; ok: boolean; after: Promise<void> }> {
+export async function serveAlertTap(deps: AlertTapDeps, tap: AlertTap, msg: TappedMessage): Promise<{ toast: string; ok: boolean; after: Promise<void>; acknowledged?: string }> {
   const now = deps.now ?? (() => new Date())
   const argv = tapArgv(tap)
   let r: { rc: number; stdout: string; stderr: string }
@@ -217,7 +223,45 @@ export async function serveAlertTap(deps: AlertTapDeps, tap: AlertTap, msg: Tapp
     }
   })()
   // ok: the command said the tap took. The caller marks the button only then.
-  return { toast, ok: answer.ok === true, after }
+  // acknowledged: a Got it's line for the post, which markAcknowledged writes.
+  return { toast, ok: answer.ok === true, after, acknowledged: answer.ok === true ? answer.acknowledged : undefined }
+}
+
+export type AckDeps = {
+  /** editMessageText on the tapped message, with the keyboard that is left. */
+  edit: (text: string, markup: { inline_keyboard: Array<Array<{ text?: string; callback_data?: string; [k: string]: unknown }>> }) => Promise<unknown>
+  stderr: (s: string) => void
+}
+
+/**
+ * Got it on a P0 post: the tapped button leaves the keyboard, every other
+ * button stays as it was, and the post gains its line under the alert's text.
+ * Nothing else changes: this is not the freeze of button-state.ts, which would
+ * take away Talk and Downgrade. Never rejects.
+ *
+ * `raw` is the callback data as Telegram delivered it. `text` is the post's
+ * text as it stands. Returns 'unchanged' when there is no such button, no
+ * text, or the line is already there (a second tap after a repeat edit).
+ */
+export async function markAcknowledged(
+  deps: AckDeps,
+  markup: { inline_keyboard?: Array<Array<{ text?: string; callback_data?: string; [k: string]: unknown }>> } | undefined,
+  raw: string,
+  text: string | undefined,
+  line: string | undefined,
+): Promise<'acknowledged' | 'failed' | 'unchanged'> {
+  const rows = markup?.inline_keyboard
+  if (!rows || text === undefined || !line) return 'unchanged'
+  if (!rows.flat().some(b => b?.callback_data === raw)) return 'unchanged'
+  if (text.split('\n').includes(line)) return 'unchanged'
+  const kept = rows.map(row => row.filter(b => b?.callback_data !== raw)).filter(row => row.length > 0)
+  try {
+    await deps.edit(`${text}\n${line}`, { inline_keyboard: kept })
+    return 'acknowledged'
+  } catch (e) {
+    deps.stderr(`got it: post edit failed: ${e}\n`)
+    return 'failed'
+  }
 }
 
 /** `Vera` -> `MK_VeraBot`, the form the tag relay recognizes. */
