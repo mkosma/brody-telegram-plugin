@@ -44,8 +44,17 @@ const QUOTED_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g
 /** The whole wait for the row read. Past it the post goes out with the line "could not be read". */
 export const ROW_READ_MS = 2_000
 
-/** The phrase that marks the agent's own word in promise-store (Part 1 of the spec). */
-export const WORD_PHRASE = 'declare the breakdown'
+/**
+ * The words that mark the agent's own word in promise-store (Part 1 of the
+ * spec): an open intention containing both, case-insensitively. The phrase
+ * "declare the breakdown" matched none of the live intentions (brief ruling 3).
+ */
+export const WORD_PARTS = ['breakdown', 'restor'] as const
+
+export function isWordText(text: string): boolean {
+  const lower = text.toLowerCase()
+  return WORD_PARTS.every(part => lower.includes(part))
+}
 
 /** One line of this bridge's post log, as far as this module reads it. */
 export type TeeLine = {
@@ -188,7 +197,7 @@ export async function readBreakdownRow(agent: string, run: OutputRunner): Promis
   try { rows = JSON.parse(r.stdout) } catch { return { status: 'unread' } }
   if (!Array.isArray(rows)) return { status: 'unread' }
   const row = rows.find((x: { type?: string; text?: string; id?: string }) =>
-    x?.type === 'intention' && typeof x.text === 'string' && x.text.toLowerCase().includes(WORD_PHRASE))
+    x?.type === 'intention' && typeof x.text === 'string' && isWordText(x.text))
   return row?.id ? { status: 'found', id: String(row.id) } : { status: 'none' }
 }
 

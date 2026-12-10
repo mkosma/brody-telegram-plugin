@@ -179,10 +179,23 @@ test('row read: the agent\'s open intention with the phrase is the row id; the r
   expect(ROW_READ_MS).toBe(2000)
 })
 
-test('row read: a row with no phrase, or a task, is no word', async () => {
+test('row read: a task, or an intention without the words, is no word', async () => {
   const run: Run = async () => ({ rc: 0, stdout: rows({ id: 'T1', type: 'task', text: INTENTION }, { id: 'I2', type: 'intention', text: 'something else' }), stderr: '' })
   expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'none' })
   expect(breakdownLine({ status: 'none' })).toContain('You have not given this word yet.')
+})
+
+test('row read: the words match case-insensitively, in any wording (Grady\'s row, not only the template)', async () => {
+  const grady = 'When I find that I told Monty something that was not so, I declare it and run the five-step Restoration. The Breakdown is named in the topic.'
+  const { deps } = harness({ tee: OWN_LAST, run: async () => ({ rc: 0, stdout: rows({ id: ROW, type: 'intention', text: grady }), stderr: '' }) })
+  expect((await breakdownSignal(deps, post()))?.breakdown_line).toContain(`Your word on this is row ${ROW}.`)
+})
+
+test('row read: an intention with only one of the two words is not the word (a music breakdown, a restore with no breakdown)', async () => {
+  const music = 'When a track stalls mid-set, I name the breakdown and keep the room in the music.'
+  const restore = 'I restore the Roon queue when it drops.'
+  const run: Run = async () => ({ rc: 0, stdout: rows({ id: 'M1', type: 'intention', text: music }, { id: 'R1', type: 'intention', text: restore }), stderr: '' })
+  expect(await readBreakdownRow('Maya', run)).toEqual({ status: 'none' })
 })
 
 test('row read: a timeout says the row could not be read, never that none exists', async () => {
