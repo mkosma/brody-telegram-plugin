@@ -1,0 +1,287 @@
+/**
+ * The breakdown signal, in the bridge (part 2 of agents/Taiichi/design/
+ * SPEC-breakdown-signal-2026-12-10.md, as ruled in
+ * agents/Grady/design/BRIEF-breakdown-signal-in-the-bridge-2026-12-10.md).
+ *
+ * WHY. Monty's word "there is nowhere that this word lives when it is time for
+ * an agent to keep this word". When his post marks a breakdown (a swear word or
+ * a correction), the bridge of the agent he was answering adds the protocol to
+ * that agent's inbound event, with the row id of the agent's own word. The
+ * agent decides. Nothing is refused.
+ *
+ * TARGET, WITHOUT A CROSS-HOST READ.
+ *   (a) his post replies to a message of this bot: this bridge is the target;
+ *   (b) else, this bot's own last post in the topic is the most recent post it
+ *       has seen there before his: this bridge is the target.
+ * Only a delivered post is annotated. A dropped post is logged with
+ * delivered:false and annotates nothing (the brief's ruling 4).
+ *
+ * THE SIGNAL WORDS are copied from agents/Taiichi/design/measure/
+ * corrections-and-admissions.py (agents e72022b1), CORRECT and SWEAR. They are
+ * copied, not imported: the measure script lives in another repo. ALL CAPS is
+ * not a signal (the brief's ruling 2).
+ *
+ * THE LOG. One JSON line per signal post this bridge sees in a group, in
+ * breakdown-signals.jsonl beside the post log. `target` says whether this bridge
+ * is the target; a non-target bridge writes its line too, so the 12-18 reading
+ * can see which bridges heard the post.
+ */
+
+import { appendFileSync, mkdirSync, readFileSync } from 'fs'
+import { join } from 'path'
+import { isGroupChatType, TEE_DIR } from './post-log.ts'
+import type { OutputRunner } from './invite-excuse.ts'
+
+/** Copied from corrections-and-admissions.py, CORRECT (agents e72022b1). */
+export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|true|so|correct))\b|\bnot true\b|\bincorrect\b|\byou said\b|\bwhy did(n'?t)? you\b|\bages ago\b|\b(already|i) told you\b|\bhallucinat\w*|\bnot what i (asked|said)\b|\bstop\b.{0,20}\b(doing|saying)\b|\bi did not (ask|say)\b/i
+
+/** Copied from corrections-and-admissions.py, SWEAR (agents e72022b1). */
+export const SWEAR_RE = /\bf+u+c+k\w*|\bshit\w*|\bwtf\b|\bdamn\w*|\bgoddam\w*/i
+
+/** Quoted text is not Monty speaking to the agent: a phrase inside quotes is no signal. */
+const QUOTED_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g
+
+/** The whole wait for the row read. Past it the post goes out with the line "could not be read". */
+export const ROW_READ_MS = 2_000
+
+/** The phrase that marks the agent's own word in promise-store (Part 1 of the spec). */
+export const WORD_PHRASE = 'declare the breakdown'
+
+/** One line of this bridge's post log, as far as this module reads it. */
+export type TeeLine = {
+  dir?: string
+  chat_id?: string
+  thread_id?: number | null
+  message_id?: number | null
+  text?: string
+  edit?: boolean
+}
+
+export type BreakdownInput = {
+  chat_id: string
+  chat_type: string | undefined
+  thread_id: number | undefined
+  message_id: number | undefined
+  text: string
+  /** The sender is on the bridge's allowFrom and is not a bot: Monty. */
+  monty: boolean
+  /** The message he replied to, when he replied. */
+  reply_to_id?: number
+  /** The author of that message, by username. */
+  reply_to_from?: string
+  /** The gate delivers this post to this bridge. */
+  delivered: boolean
+}
+
+export type BreakdownDeps = {
+  /** This bot's username, read at each post ('' until polling has learned it). */
+  bot: () => string
+  /** The agent this bridge serves ('<Agent>' when unknown). */
+  agent: string
+  /** This bot's own post log, read at each signal post. */
+  readTee: () => TeeLine[]
+  /** promise-store's runner: spawnOutput in production. */
+  run: OutputRunner
+  /** One line for breakdown-signals.jsonl. */
+  log: (entry: Record<string, unknown>) => void
+  stderr?: (line: string) => void
+}
+
+/** What the bridge adds to the inbound event: the three attributes of the spec. */
+export type BreakdownMark = {
+  breakdown_signal: string
+  breakdown_of: string
+  breakdown_line: string
+}
+
+export type RowRead =
+  | { status: 'found'; id: string }
+  | { status: 'none' }
+  | { status: 'timeout' }
+  | { status: 'unread' }
+
+/** Quotes and apostrophes as Telegram's keyboards type them: curly forms read as straight. */
+function straight(s: string): string {
+  return s.replace(/[’‘]/g, "'")
+}
+
+/** Lowercased, punctuation as spaces, one space between words, padded so a substring test matches whole words. */
+function words(s: string): string {
+  return ` ${s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `
+}
+
+/** A token whose first letter is a capital, after any leading punctuation. */
+function isCap(token: string | undefined): boolean {
+  return token !== undefined && /^[^A-Za-z]*[A-Z]/.test(token)
+}
+
+/**
+ * Is this match part of a song title the agent's own last post named? The
+ * run is the match and its neighbors that are capitalized; it is a title when
+ * it has two or more words and the agent's last post contains it.
+ */
+function isTitle(body: string, index: number, matched: string, lastPost: string | undefined): boolean {
+  if (!lastPost) return false
+  const toks = body.split(/\s+/)
+  const start = body.slice(0, index).split(/\s+/).length - 1
+  const end = body.slice(0, index + matched.length).split(/\s+/).length - 1
+  if (!isCap(toks[start])) return false
+  let a = start
+  while (a > 0 && isCap(toks[a - 1])) a--
+  let b = end
+  while (b < toks.length - 1 && isCap(toks[b + 1])) b++
+  if (b - a + 1 < 2) return false
+  return words(lastPost).includes(words(toks.slice(a, b + 1).join(' ')))
+}
+
+/** Does the text carry a signal, outside quotes and outside a title the agent's last post named? */
+function hits(re: RegExp, body: string, lastPost: string | undefined): boolean {
+  for (const m of body.matchAll(new RegExp(re.source, re.flags + 'g'))) {
+    if (!isTitle(body, m.index ?? 0, m[0], lastPost)) return true
+  }
+  return false
+}
+
+/**
+ * The signal categories in Monty's text: "correction", "swear", or both. The
+ * agent's last post, when given, is where a song title is looked for.
+ */
+export function signalsIn(text: string, lastPost?: string): string[] {
+  const body = straight(text).replace(QUOTED_RE, ' ')
+  const out: string[] = []
+  if (hits(CORRECT_RE, body, lastPost)) out.push('correction')
+  if (hits(SWEAR_RE, body, lastPost)) out.push('swear')
+  return out
+}
+
+/** The posts in this chat and topic before Monty's, oldest first. Edits are not posts. */
+function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, message_id: number): TeeLine[] {
+  return tee
+    .filter(e => e && !e.edit && e.chat_id === chat_id && (e.thread_id ?? null) === thread_id
+      && typeof e.message_id === 'number' && e.message_id < message_id)
+    .sort((a, b) => (a.message_id ?? 0) - (b.message_id ?? 0))
+}
+
+/**
+ * Read the agent's own open word from promise-store, bounded at ROW_READ_MS.
+ * A timeout is 'timeout', which never reads as "no word". A failed read, or no
+ * row with the phrase, reads as 'none' (the brief's ruling 5).
+ */
+export async function readBreakdownRow(agent: string, run: OutputRunner): Promise<RowRead> {
+  if (!agent || agent === '<Agent>') return { status: 'unread' }
+  const r = await run(['promise-store', 'mine', agent, '--json'], ROW_READ_MS).catch(() => undefined)
+  if (r?.rc === 124) return { status: 'timeout' }
+  if (!r || r.rc !== 0) return { status: 'none' }
+  let rows: unknown
+  try { rows = JSON.parse(r.stdout) } catch { return { status: 'none' } }
+  if (!Array.isArray(rows)) return { status: 'none' }
+  const row = rows.find((x: { type?: string; text?: string; id?: string }) =>
+    x?.type === 'intention' && typeof x.text === 'string' && x.text.toLowerCase().includes(WORD_PHRASE))
+  return row?.id ? { status: 'found', id: String(row.id) } : { status: 'none' }
+}
+
+/** The line the agent sees, as the spec words it. */
+export function breakdownLine(row: RowRead): string {
+  const head = "Monty's post may mark a breakdown in your last post here."
+  const tail = 'Declare it and restore, or say plainly why this one is not a breakdown.'
+  if (row.status === 'found') return `${head} Your word on this is row ${row.id}. ${tail}`
+  if (row.status === 'timeout' || row.status === 'unread') return `${head} Your word on this could not be read. ${tail}`
+  return `${head} You have not given this word yet. ${tail}`
+}
+
+/**
+ * The breakdown signal for one inbound post. Resolves to the mark to add to
+ * the inbound event, or undefined. Never rejects: a failure costs one stderr
+ * line and the post goes out unmarked.
+ */
+export async function breakdownSignal(deps: BreakdownDeps, p: BreakdownInput): Promise<BreakdownMark | undefined> {
+  try {
+    return await decide(deps, p)
+  } catch (err) {
+    const stderr = deps.stderr ?? (s => process.stderr.write(s))
+    stderr(`telegram channel: breakdown signal failed (post unmarked): ${err}\n`)
+    return undefined
+  }
+}
+
+async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<BreakdownMark | undefined> {
+  if (!p.monty || p.message_id == null || !isGroupChatType(p.chat_type)) return undefined
+  // Cheap test first: the post log is read only for a post with a candidate word.
+  if (signalsIn(p.text).length === 0) return undefined
+
+  const bot = deps.bot()
+  const thread = p.thread_id ?? null
+  const before = priorPosts(deps.readTee(), p.chat_id, thread, p.message_id)
+  const mostRecent = before[before.length - 1]
+  const ownLast = [...before].reverse().find(e => e.dir === 'out')
+  const signals = signalsIn(p.text, ownLast?.text)
+  if (signals.length === 0) return undefined
+
+  // Rule (a): his post replies to a message of this bot.
+  const byReply = p.reply_to_from != null && bot !== '' && p.reply_to_from.toLowerCase() === bot.toLowerCase()
+  // Rule (b): this bot's own post is the most recent post it has seen before his.
+  const byLast = !byReply && mostRecent?.dir === 'out'
+  const target = byReply || byLast
+  const rule = byReply ? 'a' : byLast ? 'b' : null
+  const breakdownOf = byReply ? (p.reply_to_id ?? null) : byLast ? (mostRecent?.message_id ?? null) : null
+
+  const base = {
+    ts: new Date().toISOString(),
+    chat_id: p.chat_id,
+    thread_id: thread,
+    message_id: p.message_id,
+    signals,
+    bot,
+    target,
+    rule,
+    delivered: p.delivered,
+    own_last_message_id: ownLast?.message_id ?? null,
+    breakdown_of: breakdownOf,
+  }
+
+  if (!target) {
+    deps.log({ ...base, row_id: null, row_reason: null })
+    return undefined
+  }
+  if (!p.delivered || breakdownOf == null) {
+    deps.log({ ...base, row_id: null, row_reason: 'not-delivered' })
+    return undefined
+  }
+
+  const row = await readBreakdownRow(deps.agent, deps.run)
+  deps.log({
+    ...base,
+    row_id: row.status === 'found' ? row.id : null,
+    row_reason: row.status === 'found' ? null : row.status,
+  })
+  return {
+    breakdown_signal: signals.join(','),
+    breakdown_of: String(breakdownOf),
+    breakdown_line: breakdownLine(row),
+  }
+}
+
+/** This bot's own post log, read whole; a missing or unreadable file is no posts. */
+export function readTeeLines(file: string): TeeLine[] {
+  let raw: string
+  try { raw = readFileSync(file, 'utf8') } catch { return [] }
+  const out: TeeLine[] = []
+  for (const line of raw.split('\n')) {
+    if (!line) continue
+    try { out.push(JSON.parse(line) as TeeLine) } catch {}
+  }
+  return out
+}
+
+/** The file beside the post log: breakdown-signals.jsonl. */
+export const BREAKDOWN_LOG = join(TEE_DIR, 'breakdown-signals.jsonl')
+
+/** One line appended to the breakdown log. A failed write is one stderr line and never touches the post. */
+export function appendBreakdownLog(entry: Record<string, unknown>, stderr: (s: string) => void = s => process.stderr.write(s)): void {
+  try {
+    mkdirSync(TEE_DIR, { recursive: true, mode: 0o700 })
+    appendFileSync(BREAKDOWN_LOG, JSON.stringify(entry) + '\n', { mode: 0o600 })
+  } catch (err) {
+    stderr(`telegram channel: breakdown log write failed (post unaffected): ${err}\n`)
+  }
+}
