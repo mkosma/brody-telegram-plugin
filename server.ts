@@ -1643,6 +1643,7 @@ const breakdownDeps: BreakdownDeps = {
   bot: () => botUsername,
   agent: ACCESS_AGENT,
   readTee: () => readTeeLines(join(TEE_DIR, `${botUsername}.jsonl`)),
+  isMonty: id => loadAccess().allowFrom.includes(id),
   run: spawnOutput,
   log: entry => appendBreakdownLog(entry),
   stderr: s => process.stderr.write(s),

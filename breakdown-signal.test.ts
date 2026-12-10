@@ -10,6 +10,7 @@ import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLin
 
 const GROUP = '-1009'
 const BOT = 'MK_BrodyBot'
+const MONTY_ID = '111'
 const ROW = '20261210T120000Z-I01'
 const INTENTION = 'INTENTION: When I find that I told Monty something that was not so, or did not keep my word, I declare the breakdown and restore integrity in five steps.'
 
@@ -32,6 +33,7 @@ function harness(opts: { tee?: TeeLine[]; run?: Run } = {}) {
     bot: () => BOT,
     agent: 'Grady',
     readTee: () => opts.tee ?? [],
+    isMonty: id => id === MONTY_ID,
     run: trackedRun,
     log: e => { logs.push(e) },
     stderr: () => {},
@@ -110,6 +112,17 @@ test('target rule (b): this bot\'s own last post is the most recent before his m
   const { deps, logs } = harness({ tee: OWN_LAST })
   const mark = await breakdownSignal(deps, post({ reply_to_from: 'SomeoneElse' }))
   expect(logs[0]).toMatchObject({ target: true, rule: 'b', breakdown_of: 11, row_id: ROW })
+  expect(mark?.breakdown_of).toBe('11')
+})
+
+test('target rule (b): Monty\'s own earlier post in a burst is skipped; this bot\'s post before it is the target', async () => {
+  const tee: TeeLine[] = [
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.' },
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 12, from_id: MONTY_ID, text: 'ok' },
+  ]
+  const { deps, logs } = harness({ tee })
+  const mark = await breakdownSignal(deps, post({ message_id: 13, text: 'you said it was closed' }))
+  expect(logs[0]).toMatchObject({ target: true, rule: 'b', breakdown_of: 11, own_last_message_id: 11, row_id: ROW })
   expect(mark?.breakdown_of).toBe('11')
 })
 

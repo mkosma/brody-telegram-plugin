@@ -53,6 +53,8 @@ export type TeeLine = {
   chat_id?: string
   thread_id?: number | null
   message_id?: number | null
+  /** The sender's Telegram id, on an inbound line. */
+  from_id?: string | null
   text?: string
   edit?: boolean
 }
@@ -80,6 +82,8 @@ export type BreakdownDeps = {
   agent: string
   /** This bot's own post log, read at each signal post. */
   readTee: () => TeeLine[]
+  /** Is this Telegram user id Monty's (on the bridge's allowFrom)? */
+  isMonty: (fromId: string) => boolean
   /** promise-store's runner: spawnOutput in production. */
   run: OutputRunner
   /** One line for breakdown-signals.jsonl. */
@@ -154,6 +158,11 @@ export function signalsIn(text: string, lastPost?: string): string[] {
   return out
 }
 
+/** An inbound line from Monty. Outbound lines are this bot's own posts, never his. */
+function isMontyLine(deps: BreakdownDeps, e: TeeLine): boolean {
+  return e.dir === 'in' && e.from_id != null && deps.isMonty(e.from_id)
+}
+
 /** The posts in this chat and topic before Monty's, oldest first. Edits are not posts. */
 function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, message_id: number): TeeLine[] {
   return tee
@@ -212,7 +221,8 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   const bot = deps.bot()
   const thread = p.thread_id ?? null
   const before = priorPosts(deps.readTee(), p.chat_id, thread, p.message_id)
-  const mostRecent = before[before.length - 1]
+  // Monty often posts in bursts: rule (b) looks past his own earlier posts (brief ruling 1).
+  const mostRecent = before.filter(e => !isMontyLine(deps, e)).pop()
   const ownLast = [...before].reverse().find(e => e.dir === 'out')
   const signals = signalsIn(p.text, ownLast?.text)
   if (signals.length === 0) return undefined
