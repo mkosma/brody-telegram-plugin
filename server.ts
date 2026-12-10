@@ -61,6 +61,7 @@ import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, r
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
+import { breakdownSignal, appendBreakdownLog, readTeeLines, type BreakdownDeps } from './breakdown-signal.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -1635,6 +1636,18 @@ const montyDeps: MontyDeps = {
   allowFrom: () => loadAccess().allowFrom,
 }
 
+// The breakdown signal (breakdown-signal.ts): this bot's own post log is the
+// record of its last post in a topic, read at each signal post; the agent's
+// word is read from promise-store by the spawnOutput runner, bounded there.
+const breakdownDeps: BreakdownDeps = {
+  bot: () => botUsername,
+  agent: ACCESS_AGENT,
+  readTee: () => readTeeLines(join(TEE_DIR, `${botUsername}.jsonl`)),
+  run: spawnOutput,
+  log: entry => appendBreakdownLog(entry),
+  stderr: s => process.stderr.write(s),
+}
+
 async function handleInbound(
   ctx: Context,
   text: string,
@@ -1719,6 +1732,21 @@ async function handleInbound(
   // record (delivered:false). Groups only; teeInbound skips a DM.
   const result = teeInbound(teeArgs, () => gate(ctx))
 
+  // Monty's post that carries a breakdown signal marks the inbound event of the
+  // agent he answered (breakdown-signal.ts). Started here, awaited below with
+  // the other stamps; logged whatever the gate decides, and never rejects.
+  const breakdown = breakdownSignal(breakdownDeps, {
+    chat_id: ctx.chat ? String(ctx.chat.id) : '',
+    chat_type: ctx.chat?.type,
+    thread_id: ctx.message?.message_thread_id,
+    message_id: ctx.message?.message_id,
+    text,
+    monty: ctx.from != null && ctx.from.is_bot !== true && loadAccess().allowFrom.includes(String(ctx.from.id)),
+    reply_to_id: ctx.message?.reply_to_message?.message_id,
+    reply_to_from: ctx.message?.reply_to_message?.from?.username,
+    delivered: result.action === 'deliver',
+  })
+
   // A bot's group post that Telegram handed us is the gate's to decide, once:
   // taking its key here keeps the post log from delivering it again, and if
   // the post log got there first this copy is the second and stops here.
@@ -1802,6 +1830,7 @@ async function handleInbound(
   const imagePath = downloadImage ? await downloadImage() : undefined
   const stamp = await stamping
   const responder = await responding
+  const mark = await breakdown
 
   // image_path goes in meta only — an in-content "[image attached — read: PATH]"
   // annotation is forgeable by any allowlisted sender typing that string.
@@ -1823,6 +1852,7 @@ async function handleInbound(
         ...(everyone ? { tagged: 'everyone' } : {}),
         ...(addressed ? { addressed } : {}),
         ...(responder ? { responder: responder.responder } : {}),
+        ...(mark ?? {}),
         ...(imagePath ? { image_path: imagePath } : {}),
         ...(attachment ? {
           attachment_kind: attachment.kind,
