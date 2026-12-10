@@ -194,11 +194,26 @@ test('row read: a timeout says the row could not be read, never that none exists
   expect(logs[0]).toMatchObject({ row_id: null, row_reason: 'timeout' })
 })
 
-test('row read: no row, or a failed read, says the word is not given yet', async () => {
+test('row read: a successful read with no row says the word is not given yet', async () => {
   const { deps } = harness({ tee: OWN_LAST, run: async () => ({ rc: 0, stdout: '[]', stderr: '' }) })
   expect((await breakdownSignal(deps, post()))?.breakdown_line).toContain('You have not given this word yet.')
-  const failed = harness({ tee: OWN_LAST, run: async () => ({ rc: 127, stdout: '', stderr: 'not found' }) })
-  expect((await breakdownSignal(failed.deps, post()))?.breakdown_line).toContain('You have not given this word yet.')
+})
+
+test('row read: any failure to read says the row could not be read, never that none exists', async () => {
+  const failures: Run[] = [
+    async () => ({ rc: 127, stdout: '', stderr: 'not found' }),
+    async () => ({ rc: 1, stdout: '[]', stderr: 'promise-store: error' }),
+    async () => ({ rc: 0, stdout: 'not json', stderr: '' }),
+    async () => ({ rc: 0, stdout: '{"error":"not a list"}', stderr: '' }),
+    async () => { throw new Error('spawn failed') },
+  ]
+  for (const run of failures) {
+    const { deps, logs } = harness({ tee: OWN_LAST, run })
+    const mark = await breakdownSignal(deps, post())
+    expect(mark?.breakdown_line).toContain('Your word on this could not be read.')
+    expect(mark?.breakdown_line).not.toContain('not given')
+    expect(logs[0]).toMatchObject({ row_id: null, row_reason: 'unread' })
+  }
 })
 
 test('line: the row id is named, in the spec\'s words', () => {

@@ -173,17 +173,20 @@ function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, m
 
 /**
  * Read the agent's own open word from promise-store, bounded at ROW_READ_MS.
- * A timeout is 'timeout', which never reads as "no word". A failed read, or no
- * row with the phrase, reads as 'none' (the brief's ruling 5).
+ * A timeout is 'timeout'. Any other failure to read (a thrown runner, a nonzero
+ * exit, output that is not a list) is 'unread'. Neither says the agent has no
+ * word. Only a successful read with no matching row is 'none' (the brief's
+ * ruling 2, which corrects ruling 5 of the spec).
  */
 export async function readBreakdownRow(agent: string, run: OutputRunner): Promise<RowRead> {
   if (!agent || agent === '<Agent>') return { status: 'unread' }
   const r = await run(['promise-store', 'mine', agent, '--json'], ROW_READ_MS).catch(() => undefined)
-  if (r?.rc === 124) return { status: 'timeout' }
-  if (!r || r.rc !== 0) return { status: 'none' }
+  if (!r) return { status: 'unread' }
+  if (r.rc === 124) return { status: 'timeout' }
+  if (r.rc !== 0) return { status: 'unread' }
   let rows: unknown
-  try { rows = JSON.parse(r.stdout) } catch { return { status: 'none' } }
-  if (!Array.isArray(rows)) return { status: 'none' }
+  try { rows = JSON.parse(r.stdout) } catch { return { status: 'unread' } }
+  if (!Array.isArray(rows)) return { status: 'unread' }
   const row = rows.find((x: { type?: string; text?: string; id?: string }) =>
     x?.type === 'intention' && typeof x.text === 'string' && x.text.toLowerCase().includes(WORD_PHRASE))
   return row?.id ? { status: 'found', id: String(row.id) } : { status: 'none' }
