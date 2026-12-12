@@ -112,7 +112,8 @@ export type RowRead =
   | { status: 'found'; id: string }
   | { status: 'none' }
   | { status: 'timeout' }
-  | { status: 'unread' }
+  /** Why the read failed, in one line of at most 200 characters: it goes in the log as row_detail. */
+  | { status: 'unread'; detail: string }
 
 /** Quotes and apostrophes as Telegram's keyboards type them: curly forms read as straight. */
 function straight(s: string): string {
@@ -201,21 +202,34 @@ export type MineRow = { id?: string; type?: string; principal?: string; given_at
  * with no linked row is 'none'.
  */
 export async function readBreakdownRow(agent: string, run: OutputRunner): Promise<RowRead> {
-  if (!agent || agent === '<Agent>') return { status: 'unread' }
-  const r = await run(['promise-store', 'mine', agent, '--json'], ROW_READ_MS, ROW_LIST_MAX_CHARS).catch(() => undefined)
-  if (!r) return { status: 'unread' }
+  if (!agent || agent === '<Agent>') return unread('no agent name')
+  let r: Awaited<ReturnType<OutputRunner>>
+  try {
+    r = await run(['promise-store', 'mine', agent, '--json'], ROW_READ_MS, ROW_LIST_MAX_CHARS)
+  } catch (err) {
+    return unread(`threw: ${err}`)
+  }
   if (r.rc === 124) return { status: 'timeout' }
-  if (r.rc !== 0) return { status: 'unread' }
+  if (r.rc !== 0) return unread(`rc ${r.rc}${firstLine(r.stderr) ? `: ${firstLine(r.stderr)}` : ''}`)
   // A cut list is never read as the whole of it, even where a prefix would parse.
-  if (r.truncated) return { status: 'unread' }
+  if (r.truncated) return unread('truncated')
   let rows: unknown
-  try { rows = JSON.parse(r.stdout) } catch { return { status: 'unread' } }
-  if (!Array.isArray(rows)) return { status: 'unread' }
+  try { rows = JSON.parse(r.stdout) } catch { return unread('not a list') }
+  if (!Array.isArray(rows)) return unread('not a list')
   const matches = (rows as MineRow[])
     .filter(x => x?.type === 'intention' && x.principal === agent && linksSignal(x.held_by) && x.id)
     .sort((a, b) => String(b.given_at ?? '').localeCompare(String(a.given_at ?? '')))
   const row = matches[0]
   return row?.id ? { status: 'found', id: String(row.id) } : { status: 'none' }
+}
+
+function unread(detail: string): RowRead {
+  return { status: 'unread', detail: detail.slice(0, 200) }
+}
+
+/** The first non-empty line of a runner's stderr, trimmed. */
+function firstLine(text: string): string {
+  return text.split('\n').map(l => l.trim()).find(l => l.length > 0) ?? ''
 }
 
 /**
@@ -296,6 +310,7 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
     ...base,
     row_id: row.status === 'found' ? row.id : null,
     row_reason: row.status === 'found' ? null : row.status,
+    row_detail: row.status === 'unread' ? row.detail : null,
   })
   return {
     breakdown_signal: signals.join(','),

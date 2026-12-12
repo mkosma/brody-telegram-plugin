@@ -290,12 +290,38 @@ test('row read: a 45,550-character list delivered in 8,192-character pieces is p
 })
 
 test('row read: a list over the bound is unread, never none', async () => {
-  expect(await readBreakdownRow('Grady', piecewise(mineList(ROW_LIST_MAX_CHARS + 100), 8_192))).toEqual({ status: 'unread' })
+  expect(await readBreakdownRow('Grady', piecewise(mineList(ROW_LIST_MAX_CHARS + 100), 8_192))).toEqual({ status: 'unread', detail: 'truncated' })
 })
 
 test('row read: a cut output is unread even where its prefix parses as a list', async () => {
   const run: Run = async () => ({ rc: 0, stdout: rows(mine()), stderr: '', truncated: true })
-  expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'unread' })
+  expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'unread', detail: 'truncated' })
+})
+
+test('row read: the log says why a read was unread, in one line of at most 200 characters', async () => {
+  const cases: [Run, string][] = [
+    [async () => ({ rc: 127, stdout: '', stderr: 'promise-store: not found\nsecond line', truncated: false }), 'rc 127: promise-store: not found'],
+    [async () => ({ rc: 1, stdout: '', stderr: '', truncated: false }), 'rc 1'],
+    [async () => ({ rc: 0, stdout: 'not json', stderr: '', truncated: false }), 'not a list'],
+    [async () => ({ rc: 0, stdout: '{"error":"x"}', stderr: '', truncated: false }), 'not a list'],
+    [async () => ({ rc: 1, stdout: '', stderr: 'e'.repeat(500), truncated: false }), ('rc 1: ' + 'e'.repeat(500)).slice(0, 200)],
+    [async () => { throw new Error('spawn failed') }, 'threw: Error: spawn failed'],
+  ]
+  for (const [run, detail] of cases) {
+    const { deps, logs } = harness({ tee: OWN_LAST, run })
+    await breakdownSignal(deps, post())
+    expect(logs[0]).toMatchObject({ row_reason: 'unread', row_detail: detail })
+    expect(String(logs[0].row_detail).length).toBeLessThanOrEqual(200)
+  }
+  const { deps, logs } = harness({ tee: OWN_LAST, run: async () => ({ rc: 0, stdout: '', stderr: '', truncated: true }) })
+  await breakdownSignal(deps, post())
+  expect(logs[0]).toMatchObject({ row_reason: 'unread', row_detail: 'truncated' })
+  const found = harness({ tee: OWN_LAST })
+  await breakdownSignal(found.deps, post())
+  expect(found.logs[0]).toMatchObject({ row_id: ROW, row_detail: null })
+  const timeout = harness({ tee: OWN_LAST, run: async () => ({ rc: 124, stdout: '', stderr: '', truncated: false }) })
+  await breakdownSignal(timeout.deps, post())
+  expect(timeout.logs[0]).toMatchObject({ row_reason: 'timeout', row_detail: null })
 })
 
 test('row read: a timeout says the row could not be read, never that none exists', async () => {
