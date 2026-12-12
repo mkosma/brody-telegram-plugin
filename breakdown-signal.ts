@@ -116,6 +116,11 @@ export type BreakdownInput = {
 }
 
 export type BreakdownDeps = {
+  /**
+   * Called after each signal line is written for a Monty post in a group, by any
+   * rule and delivered or not. Werner's bridge only (breakdown-kick.ts).
+   */
+  onSignal?: () => void
   /** This bot's username, read at each post ('' until polling has learned it). */
   bot: () => string
   /** The agent this bridge serves ('<Agent>' when unknown). */
@@ -327,6 +332,11 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   const ownLast = priorPosts(ownFile?.lines ?? [], p.chat_id, thread, p.message_id).reverse().find(e => e.dir === 'out')
   const signals = signalsIn(p.text, ownLast?.text)
   if (signals.length === 0) return undefined
+  // Werner's bridge is told of every signal once its line is written (breakdown-kick.ts).
+  const logSignal = (entry: Record<string, unknown>): void => {
+    deps.log(entry)
+    try { deps.onSignal?.() } catch {}
+  }
 
   // The bot's own line for the latest post, if it wrote it: its time says how old it is.
   const ownTop = mostRecent && ownFile?.lines.find(e => e.dir === 'out' && !e.edit
@@ -364,16 +374,16 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   }
 
   if (!target) {
-    deps.log({ ...base, row_id: null, row_reason: null })
+    logSignal({ ...base, row_id: null, row_reason: null })
     return undefined
   }
   if (!p.delivered || breakdownOf == null) {
-    deps.log({ ...base, row_id: null, row_reason: 'not-delivered' })
+    logSignal({ ...base, row_id: null, row_reason: 'not-delivered' })
     return undefined
   }
 
   const row = await readBreakdownRow(deps.agent, deps.run)
-  deps.log({
+  logSignal({
     ...base,
     row_id: row.status === 'found' ? row.id : null,
     row_reason: row.status === 'found' ? null : row.status,

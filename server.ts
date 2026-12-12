@@ -63,6 +63,7 @@ import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, typ
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOG, type BreakdownDeps } from './breakdown-signal.ts'
+import { createBreakdownKick, kickingTee, startWatchRun, watchOpenIn, WATCH_AGENT, WATCH_BIN, WATCH_FILE } from './breakdown-kick.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -196,7 +197,15 @@ bot.api.config.use(refusePrivateChat as Transformer)
 // Every out line also lands in ownSent, this bot's own sent messages: a
 // reaction in a group reaches the session only on one of those (own-sent.ts).
 const ownSent = new OwnSent()
-const tee = ownSent.wrap(makeTee({ dir: TEE_DIR, bot: () => botUsername }))
+// Werner's bridge starts the breakdown watch at once (breakdown-kick.ts): a kick on each group post and each signal.
+const breakdownKick = ACCESS_AGENT === WATCH_AGENT
+  ? createBreakdownKick({
+    now: Date.now,
+    watchOpen: (chat_id, thread_id) => watchOpenIn(WATCH_FILE, chat_id, thread_id),
+    start: () => startWatchRun(WATCH_BIN, s => process.stderr.write(s)),
+  })
+  : undefined
+const tee = ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick))
 // Forum topic titles, learned from what this bridge receives (topic-titles.ts).
 const topicTitles = new TopicTitles({ dir: TEE_DIR, bot: () => botUsername })
 
@@ -1665,6 +1674,7 @@ const breakdownDeps: BreakdownDeps = {
   run: spawnOutput,
   log: entry => appendBreakdownLog(entry),
   stderr: s => process.stderr.write(s),
+  onSignal: breakdownKick ? () => breakdownKick.signal() : undefined,
 }
 
 async function handleInbound(

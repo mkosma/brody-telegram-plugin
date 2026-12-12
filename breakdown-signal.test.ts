@@ -790,3 +790,22 @@ test('rule (b): a post that replies to another bot is not rule (b), though this 
   expect(await breakdownSignal(deps, post({ reply_to_id: 9, reply_to_from: 'MK_MayaBot' }))).toBeUndefined()
   expect(logs[0]).toMatchObject({ target: false, rule: null, top_own: true })
 })
+
+test('signal hook: onSignal runs once for each signal line, after the line is written; never for no signal', async () => {
+  const h = harness({ tee: OWN_LAST })
+  const seen: number[] = []
+  const deps: BreakdownDeps = { ...h.deps, onSignal: () => { seen.push(h.logs.length) } }
+  await breakdownSignal(deps, post())
+  expect(seen).toEqual([1])
+  await breakdownSignal(deps, post({ text: 'thanks, that works' }))
+  expect(seen).toEqual([1])
+  await breakdownSignal(deps, post({ chat_type: 'private' }))
+  expect(seen).toEqual([1])
+})
+
+test('signal hook: a throwing onSignal leaves the post marked as it would be', async () => {
+  const h = harness({ tee: OWN_LAST })
+  const deps: BreakdownDeps = { ...h.deps, onSignal: () => { throw new Error('kick failed') } }
+  expect(await breakdownSignal(deps, post())).toMatchObject({ breakdown_of: '11' })
+  expect(h.logs).toHaveLength(1)
+})
