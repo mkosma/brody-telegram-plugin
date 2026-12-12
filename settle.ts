@@ -69,6 +69,13 @@ export type WaitRow = {
   _table?: string
 }
 
+/** The post log as it reads: its lines, the count of lines that did not parse, and the posts those lines were for. */
+export type PostRead = {
+  lines: Array<Record<string, unknown>>
+  unparsed: number
+  damaged: Array<{ chat_id: string; message_id: number }>
+}
+
 export type WaitRead = { ok: true; rows: WaitRow[] } | { ok: false; detail: string }
 
 /** The cursor is the disposed_at of the last row handled; `done` names the rows handled at exactly that time. */
@@ -81,7 +88,7 @@ export type SettleDeps = {
   /** Every wait on Monty, open and closed, from promise-store. */
   readWaits: () => Promise<WaitRead>
   /** This bot's post log, oldest first. undefined when a line cannot be read. */
-  readPostLines: (bot: string) => Array<Record<string, unknown>> | undefined
+  readPostLines: (bot: string) => PostRead | undefined
   /** editMessageText on a group post. Resolves with Telegram's answer, and throws Telegram's error. */
   edit: (chat_id: string, message_id: number, text: string, other: Record<string, unknown>) => Promise<unknown>
   /** The zone Monty is in, from resolve-monty-tz. Never throws. */
@@ -309,7 +316,7 @@ export async function sweepSettled(deps: SettleDeps): Promise<SweepReport> {
   if (pending.length === 0) return { status: 'idle', rows: 0 }
 
   // The post log and the zone are read at most once a sweep, and only when a row needs them.
-  let lines: Array<Record<string, unknown>> | undefined
+  let lines: PostRead | undefined
   let linesRead = false
   let zone: string | undefined
   const zoneNow = async () => (zone ??= await deps.zone())
@@ -347,7 +354,7 @@ type RowCtx = {
   waits: WaitRow[]
   bot: string
   deps: SettleDeps
-  lines: () => Array<Record<string, unknown>> | undefined
+  lines: () => PostRead | undefined
   zone: () => Promise<string>
 }
 
@@ -361,12 +368,13 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     return 'done'
   }
 
-  const posts = c.lines()
-  if (posts === undefined) {
+  const read = c.lines()
+  if (read === undefined) {
     log({ status: 'retry', why: 'the post log could not be read' })
     return 'retry'
   }
-  const index = indexPosts(posts)
+  const index = indexPosts(read.lines)
+  const damaged = new Set(read.damaged.map(d => messageKey(d.chat_id, d.message_id)))
   const askUrls = [row.link, row.yes_link].filter((u): u is string => parseLink(u) !== undefined)
   const askPosts = new Map<string, Post>()
   for (const u of askUrls) {
@@ -402,7 +410,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
       left.push({ message_id: post.message_id, role: 'ask', why: 'another open wait names this post' })
       continue
     }
-    const why = editBlock(post, row)
+    const why = editBlock(post, row, damaged)
     if (why) { left.push({ message_id: post.message_id, role: 'ask', why }); continue }
     if (String(post.latest.rendered).split('\n')[0].startsWith(CHECK)) {
       already.push({ message_id: post.message_id, role: 'ask' })
@@ -431,7 +439,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     const ents = entitiesOf(post)
     const own = askUrls.filter(u => sentAfterAsk(post, u) && linkRanges(rendered, ents, u).length > 0)
     if (own.length === 0) continue
-    const why = editBlock(post, row)
+    const why = editBlock(post, row, damaged)
     if (why) { left.push({ message_id: post.message_id, role: 'pointing', why }); continue }
     const ranges = own.flatMap(u => linkRanges(rendered, ents, u))
     const needs = lineSpans(rendered)
@@ -494,7 +502,8 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   }
 
   const noAsk = askPosts.size === 0 ? { why: 'no post of this bot is named by the link or the yes_link' } : {}
-  log({ status: 'done', edited, left, already, ...noAsk })
+  const unparsed = read.unparsed > 0 ? { unparsed: read.unparsed } : {}
+  log({ status: 'done', edited, left, already, ...noAsk, ...unparsed })
   return 'done'
 }
 
@@ -502,7 +511,8 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
  * Why this post may not be edited for this row, or undefined when it may. An
  * agent's edit after the answer is the agent's text, and wins.
  */
-function editBlock(post: Post, row: WaitRow): string | undefined {
+function editBlock(post: Post, row: WaitRow, damaged: Set<string>): string | undefined {
+  if (damaged.has(messageKey(post.chat_id, post.message_id))) return 'a line of its log did not parse: left alone'
   if (typeof post.latest.rendered !== 'string') return 'logged without Telegram\'s text, so it cannot be edited from the log'
   if (post.latest.settled_by === undefined && ms(String(post.latest.ts)) > ms(row.disposed_at)) {
     return 'an agent edited it after the answer: its text wins'
@@ -554,11 +564,13 @@ export function fileSettleStore(file: string): SettleStore {
 
 /**
  * This bot's post log (post-log.ts): the rotated generation, then the current
- * file. A line that does not parse fails the whole read. A partial last line is
- * a write in progress, and an older copy of a post is the wrong thing to edit from.
+ * file. A line that does not parse is skipped and counted, and the post it was
+ * for, where its ids can still be read, is set aside: its latest text may be the
+ * copy before the line that was lost, and an older copy is the wrong thing to edit
+ * from. A file that cannot be read at all is undefined: the sweep tries again.
  */
-export function readPostLogLines(dir: string, bot: string, read: (f: string) => string = f => readFileSync(f, 'utf8')): Array<Record<string, unknown>> | undefined {
-  const out: Array<Record<string, unknown>> = []
+export function readPostLogLines(dir: string, bot: string, read: (f: string) => string = f => readFileSync(f, 'utf8')): PostRead | undefined {
+  const out: PostRead = { lines: [], unparsed: 0, damaged: [] }
   for (const f of [join(dir, `${bot}.jsonl.1`), join(dir, `${bot}.jsonl`)]) {
     let raw: string
     try {
@@ -570,9 +582,12 @@ export function readPostLogLines(dir: string, bot: string, read: (f: string) => 
     for (const l of raw.split('\n')) {
       if (!l.trim()) continue
       try {
-        out.push(JSON.parse(l) as Record<string, unknown>)
+        out.lines.push(JSON.parse(l) as Record<string, unknown>)
       } catch {
-        return undefined
+        out.unparsed++
+        const chat_id = /"chat_id":"(-?\d+)"/.exec(l)?.[1]
+        const message_id = /"message_id":(\d+)/.exec(l)?.[1]
+        if (chat_id !== undefined && message_id !== undefined) out.damaged.push({ chat_id, message_id: Number(message_id) })
       }
     }
   }

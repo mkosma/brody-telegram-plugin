@@ -65,6 +65,8 @@ type RigOpts = {
   read?: () => Promise<WaitRead>
   edit?: SettleDeps['edit']
   readLines?: () => Line[] | undefined
+  unparsed?: number
+  damaged?: Array<{ chat_id: string; message_id: number }>
   save?: (s: SettleState) => void
 }
 
@@ -87,7 +89,10 @@ function rig(o: RigOpts = {}): Rig {
   const deps: SettleDeps = {
     bot: () => BOT,
     readWaits: o.read ?? (async () => ({ ok: true, rows: o.waits ?? [] })),
-    readPostLines: () => (o.readLines ? o.readLines() : [...planted, ...teed]),
+    readPostLines: () => {
+      const l = o.readLines ? o.readLines() : [...planted, ...teed]
+      return l === undefined ? undefined : { lines: l, unparsed: o.unparsed ?? 0, damaged: o.damaged ?? [] }
+    },
     edit: o.edit ?? (async (chat_id, message_id, text, other) => {
       edits.push({ chat_id, message_id, text, other })
       // Telegram answers an edit with the message as it now stands.
@@ -441,16 +446,20 @@ test('the state file: absent is the first run, a saved state reads back, and an 
   }
 })
 
-test('the post log is read rotated generation first, and a line that does not parse fails the whole read', () => {
+test('the post log is read rotated generation first; a line that does not parse is skipped, counted, and its post set aside', () => {
   const dir = mkdtempSync(join(tmpdir(), 'settle-log-'))
   try {
     writeFileSync(join(dir, `${BOT}.jsonl.1`), JSON.stringify(out(1, { rendered: 'old' })) + '\n')
-    writeFileSync(join(dir, `${BOT}.jsonl`), JSON.stringify(out(1, { rendered: 'new' })) + '\n')
-    const lines = readPostLogLines(dir, BOT)!
-    expect(lines.map(l => l.rendered)).toEqual(['old', 'new'])
-    writeFileSync(join(dir, `${BOT}.jsonl`), JSON.stringify(out(1, { rendered: 'new' })) + '\n{"partial')
-    expect(readPostLogLines(dir, BOT)).toBeUndefined()
-    expect(readPostLogLines(join(dir, 'absent'), BOT)).toEqual([])
+    writeFileSync(join(dir, `${BOT}.jsonl`), JSON.stringify(out(2, { rendered: 'new' })) + '\n')
+    const read = readPostLogLines(dir, BOT)!
+    expect(read.lines.map(l => l.rendered)).toEqual(['old', 'new'])
+    expect(read).toMatchObject({ unparsed: 0, damaged: [] })
+    // A line cut short, after its ids: skipped, counted, and its post (message 3) set aside.
+    writeFileSync(join(dir, `${BOT}.jsonl`), JSON.stringify(out(2, { rendered: 'new' })) + '\n' + `{"ts":"x","dir":"out","chat_id":"${CHAT}","message_id":3,"rend`)
+    const cut = readPostLogLines(dir, BOT)!
+    expect(cut.lines.map(l => l.message_id)).toEqual([1, 2])
+    expect(cut).toMatchObject({ unparsed: 1, damaged: [{ chat_id: CHAT, message_id: 3 }] })
+    expect(readPostLogLines(join(dir, 'absent'), BOT)).toEqual({ lines: [], unparsed: 0, damaged: [] })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -634,4 +643,25 @@ test('the tries are kept in the state file, and an unreadable state fails the re
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// --- a line that does not parse ---------------------------------------------------------
+
+test('a line that does not parse does not stop the sweep: the other posts are edited, and the count is logged', async () => {
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost()], unparsed: 1 })
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.edits.map(e => e.message_id)).toEqual([ASK])
+  expect(r.logged[0]).toMatchObject({ status: 'done', unparsed: 1 })
+})
+
+test('a post whose line did not parse is left alone and counted, so an agent\'s later text is never overwritten from an older copy', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}` })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point], damaged: [{ chat_id: CHAT, message_id: ASK }, { chat_id: CHAT, message_id: 9800 }] })
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.edits).toEqual([])
+  expect(r.logged[0].left).toEqual([
+    { message_id: ASK, role: 'ask', why: 'a line of its log did not parse: left alone' },
+    { message_id: 9800, role: 'pointing', why: 'a line of its log did not parse: left alone' },
+  ])
+  expect(r.state.value?.cursor).toBe('2026-12-12T23:05:00.000Z')
 })
