@@ -181,6 +181,13 @@ function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, m
     .sort((a, b) => (a.message_id ?? 0) - (b.message_id ?? 0))
 }
 
+/**
+ * The most the row read keeps of `promise-store mine --json`. The list is every
+ * row the agent is party to: 58 KB for Brody and 50 KB for Vera today, and the
+ * runner's default bound is 16 KB, which cut it (brief finding 3).
+ */
+export const ROW_LIST_MAX_CHARS = 4_000_000
+
 /** One of the agent's own rows as `promise-store mine --json` writes it, as far as this module reads it. */
 export type MineRow = { id?: string; type?: string; principal?: string; given_at?: string; held_by?: string | null }
 
@@ -195,10 +202,12 @@ export type MineRow = { id?: string; type?: string; principal?: string; given_at
  */
 export async function readBreakdownRow(agent: string, run: OutputRunner): Promise<RowRead> {
   if (!agent || agent === '<Agent>') return { status: 'unread' }
-  const r = await run(['promise-store', 'mine', agent, '--json'], ROW_READ_MS).catch(() => undefined)
+  const r = await run(['promise-store', 'mine', agent, '--json'], ROW_READ_MS, ROW_LIST_MAX_CHARS).catch(() => undefined)
   if (!r) return { status: 'unread' }
   if (r.rc === 124) return { status: 'timeout' }
   if (r.rc !== 0) return { status: 'unread' }
+  // A cut list is never read as the whole of it, even where a prefix would parse.
+  if (r.truncated) return { status: 'unread' }
   let rows: unknown
   try { rows = JSON.parse(r.stdout) } catch { return { status: 'unread' } }
   if (!Array.isArray(rows)) return { status: 'unread' }

@@ -8,7 +8,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { repliesToTopicRoot } from './group-gate.ts'
 import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
-import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, linksSignal, ROW_READ_MS, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
+import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, linksSignal, ROW_READ_MS, ROW_LIST_MAX_CHARS, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
 
 const GROUP = '-1009'
 const BOT = 'MK_BrodyBot'
@@ -42,12 +42,12 @@ function mine(over: Record<string, unknown> = {}): Record<string, unknown> {
 
 function harness(opts: { tee?: TeeLine[]; run?: Run } = {}) {
   const logs: Record<string, unknown>[] = []
-  const calls: { argv: string[]; ms: number }[] = []
+  const calls: { argv: string[]; ms: number; maxStdout?: number }[] = []
   // Every call is recorded once, by the one runner the bridge is handed.
   const run: Run = opts.run ?? (async () => ({ rc: 0, stdout: rows(mine()), stderr: '', truncated: false }))
-  const trackedRun: Run = async (argv, ms) => {
-    calls.push({ argv, ms })
-    return run(argv, ms)
+  const trackedRun: Run = async (argv, ms, maxStdout) => {
+    calls.push({ argv, ms, maxStdout })
+    return run(argv, ms, maxStdout)
   }
   const deps: BreakdownDeps = {
     bot: () => BOT,
@@ -217,20 +217,21 @@ test('dropped post: logged with delivered:false, annotates nothing, and reads no
 test('row read: the agent\'s open intention with held_by linking the signal is the row id; the read is bounded at 2 s', async () => {
   const { deps, calls } = harness({ tee: OWN_LAST })
   await breakdownSignal(deps, post())
-  expect(calls).toEqual([{ argv: ['promise-store', 'mine', 'Grady', '--json'], ms: ROW_READ_MS }])
+  expect(calls).toEqual([{ argv: ['promise-store', 'mine', 'Grady', '--json'], ms: ROW_READ_MS, maxStdout: ROW_LIST_MAX_CHARS }])
   expect(ROW_READ_MS).toBe(2000)
+  expect(ROW_LIST_MAX_CHARS).toBe(4_000_000)
 })
 
 test('row read: the seven agents\' own texts are each found by their link', async () => {
   for (const s of SEVEN) {
-    const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: s.id, principal: s.principal, text: s.text })), stderr: '' })
+    const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: s.id, principal: s.principal, text: s.text })), stderr: '', truncated: false })
     expect(await readBreakdownRow(s.principal, run)).toEqual({ status: 'found', id: s.id })
   }
 })
 
 test('row read: the same seven texts, without the link, are no word (none, never found)', async () => {
   for (const s of SEVEN) {
-    const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: s.id, principal: s.principal, text: s.text, held_by: null })), stderr: '' })
+    const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: s.id, principal: s.principal, text: s.text, held_by: null })), stderr: '', truncated: false })
     expect(await readBreakdownRow(s.principal, run)).toEqual({ status: 'none' })
   }
 })
@@ -265,6 +266,36 @@ test('row read: a held_by naming the signal among other codes links it; a token,
   expect(linksSignal(`${WORD_LINK}-old`)).toBe(false)
   expect(linksSignal(null)).toBe(false)
   expect(linksSignal(undefined)).toBe(false)
+})
+
+/** A runner that delivers its output in pieces, cut at the bound it is given by the same keepPiece the real runner uses. */
+function piecewise(out: string, pieceSize: number): Run {
+  return async (_argv, _ms, maxStdout = 16_384) => {
+    const kept: KeptOutput = { text: '', truncated: false }
+    for (let i = 0; i < out.length; i += pieceSize) keepPiece(kept, out.slice(i, i + pieceSize), maxStdout)
+    return { rc: 0, stdout: kept.text, stderr: '', truncated: kept.truncated }
+  }
+}
+
+/** The agent's mine list, one row, padded to exactly `chars` characters. */
+function mineList(chars: number): string {
+  const base = JSON.stringify([mine({ text: '' })]).length
+  return JSON.stringify([mine({ text: 'x'.repeat(chars - base) })])
+}
+
+test('row read: a 45,550-character list delivered in 8,192-character pieces is parsed whole', async () => {
+  const list = mineList(45_550)
+  expect(list.length).toBe(45_550)
+  expect(await readBreakdownRow('Grady', piecewise(list, 8_192))).toEqual({ status: 'found', id: ROW })
+})
+
+test('row read: a list over the bound is unread, never none', async () => {
+  expect(await readBreakdownRow('Grady', piecewise(mineList(ROW_LIST_MAX_CHARS + 100), 8_192))).toEqual({ status: 'unread' })
+})
+
+test('row read: a cut output is unread even where its prefix parses as a list', async () => {
+  const run: Run = async () => ({ rc: 0, stdout: rows(mine()), stderr: '', truncated: true })
+  expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'unread' })
 })
 
 test('row read: a timeout says the row could not be read, never that none exists', async () => {
