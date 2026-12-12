@@ -228,8 +228,8 @@ export async function serveAlertTap(deps: AlertTapDeps, tap: AlertTap, msg: Tapp
 }
 
 export type AckDeps = {
-  /** editMessageText on the tapped message, with the keyboard that is left. */
-  edit: (text: string, markup: { inline_keyboard: Array<Array<{ text?: string; callback_data?: string; [k: string]: unknown }>> }) => Promise<unknown>
+  /** editMessageText on the tapped message, with the keyboard that is left and the entities the text keeps. */
+  edit: (text: string, markup: { inline_keyboard: Array<Array<{ text?: string; callback_data?: string; [k: string]: unknown }>> }, entities?: unknown[]) => Promise<unknown>
   stderr: (s: string) => void
 }
 
@@ -240,8 +240,11 @@ export type AckDeps = {
  * take away Talk and Downgrade. Never rejects.
  *
  * `raw` is the callback data as Telegram delivered it. `text` is the post's
- * text as it stands. Returns 'unchanged' when there is no such button, no
- * text, or the line is already there (a second tap after a repeat edit).
+ * text as it stands, and `entities` the formatting it carries (bold, links):
+ * the edit sends them back with the text, because an edit without them drops
+ * them. The line is added at the end, so no entity moves. Returns 'unchanged'
+ * when there is no such button, no text, or the line is already there (a
+ * second tap after a repeat edit).
  */
 export async function markAcknowledged(
   deps: AckDeps,
@@ -249,6 +252,7 @@ export async function markAcknowledged(
   raw: string,
   text: string | undefined,
   line: string | undefined,
+  entities?: unknown[],
 ): Promise<'acknowledged' | 'failed' | 'unchanged'> {
   const rows = markup?.inline_keyboard
   if (!rows || text === undefined || !line) return 'unchanged'
@@ -256,7 +260,7 @@ export async function markAcknowledged(
   if (text.split('\n').includes(line)) return 'unchanged'
   const kept = rows.map(row => row.filter(b => b?.callback_data !== raw)).filter(row => row.length > 0)
   try {
-    await deps.edit(`${text}\n${line}`, { inline_keyboard: kept })
+    await deps.edit(`${text}\n${line}`, { inline_keyboard: kept }, entities?.length ? entities : undefined)
     return 'acknowledged'
   } catch (e) {
     deps.stderr(`got it: post edit failed: ${e}\n`)

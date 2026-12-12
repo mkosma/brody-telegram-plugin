@@ -36,6 +36,24 @@ test('Got it removes only its own button and appends the line, keeping the other
   expect(rows[0][0]).toEqual({ text: 'Talk to Grady', callback_data: 'al:tk:maxi:abcdef123456', style: 'primary' })
 })
 
+test('Got it sends back the entities the post carries, so bold and links survive the edit', async () => {
+  const seen: Array<{ text: string; entities: unknown }> = []
+  const entities = [{ type: 'bold', offset: 0, length: 6 }, { type: 'text_link', offset: 7, length: 4, url: 'https://t.me/c/1/2/3' }]
+  const r = await markAcknowledged(
+    { edit: async (text, _markup, ents) => { seen.push({ text, entities: ents }) }, stderr: () => {} },
+    P0_KB(), 'al:ga:maxi:abcdef123456', 'Needs you: the deck is down (maxi)', 'Acknowledged 7:02p', entities,
+  )
+  expect(r).toBe('acknowledged')
+  expect(seen).toEqual([{ text: 'Needs you: the deck is down (maxi)\nAcknowledged 7:02p', entities }])
+  // No entities on the post: the edit sends none, as before.
+  const plain: unknown[] = []
+  await markAcknowledged(
+    { edit: async (_t, _m, ents) => { plain.push(ents) }, stderr: () => {} },
+    P0_KB(), 'al:ga:maxi:abcdef123456', 'x', 'Acknowledged 7:02p', [],
+  )
+  expect(plain).toEqual([undefined])
+})
+
 test('a tap on a message with no Got it button, or a line already there, changes nothing', async () => {
   const edits: unknown[] = []
   const deps = { edit: async (t: string) => { edits.push(t) }, stderr: () => {} }

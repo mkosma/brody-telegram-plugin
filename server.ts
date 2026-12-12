@@ -1170,16 +1170,17 @@ bot.on('callback_query:data', async ctx => {
       // Got it is not a choice to freeze: the post keeps its line and loses
       // only this button, so Talk and Downgrade stay where they are.
       const tappedText = tapped && 'text' in tapped ? tapped.text : undefined
+      const tappedEntities = tapped && 'entities' in tapped ? tapped.entities : undefined
       void markAcknowledged(
         {
-          edit: async (text, markup) => {
-            const edited = await ctx.editMessageText(text, { reply_markup: markup as never, ...exempt('tap-answer') })
+          edit: async (text, markup, entities) => {
+            const edited = await ctx.editMessageText(text, { reply_markup: markup as never, ...(entities ? { entities: entities as never } : {}), ...exempt('tap-answer') })
             logGroupEdit(tapped, edited, markup)
             return edited
           },
           stderr: s => process.stderr.write(s),
         },
-        tappedMarkup, raw, tappedText, served.acknowledged,
+        tappedMarkup, raw, tappedText, served.acknowledged, tappedEntities,
       )
     } else if (served.ok) void markTap()
     return
