@@ -493,7 +493,7 @@ const mcp = new Server(
       '',
       'Monty\'s DM is not a work channel. A message from a private chat (a positive chat_id) still reaches you, but reply, react, edit_message and pin_message are refused there. Do not react to it or answer it in the DM: answer in the FLEET topic where the work is, with that group\'s chat_id and the topic\'s message_thread_id.',
       '',
-      'The FIRST thing to do on an inbound message in a group is call react with \u{1F440} on its message_id. That is the sender\'s only signal that a live agent has actually read it: nothing in the transport reacts on your behalf, by design, because a transport-level reaction cannot tell "an agent read this" apart from "the bot process is running." React first, then do the work.',
+      'The FIRST thing to do on an inbound message in a group is call react with \u{1F440} on its message_id. That is the sender\'s only signal that a live agent has actually read it: nothing in the transport reacts on your behalf, by design, because a transport-level reaction cannot tell "an agent read this" apart from "the bot process is running." React first, then do the work. On a message that carries a breakdown_signal, your 👀 shows to him as ⚡.',
       '',
       'Refer to Monty\'s numbered items as #47 and to GitHub issues as repo#123 (agents#123, monty-ops#123, deck#123, or owner/repo#123 for any other repo). The bridge turns each into a link when reply or edit_message sends it: an item to its message, while that item is open, and an issue to GitHub. Do not build those links yourself, and in markdownv2 escape the # as you would any other.',
       '',

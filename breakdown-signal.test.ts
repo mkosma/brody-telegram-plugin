@@ -748,3 +748,11 @@ test('reaction answer: a 👀 sent as ⚡ says that this message set off the sig
   expect(await answer('👀')).toBe('reacted')
   expect(await answer('👍', marked)).toBe('reacted')
 })
+
+test('instructions: the 👀 rule says that on a marked message the 👀 shows to him as ⚡', () => {
+  const server = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
+  expect(server).toContain('On a message that carries a breakdown_signal, your 👀 shows to him as ⚡.')
+  // The sentence sits in the 👀 rule itself, not at another line of the instructions.
+  expect(server.indexOf('your 👀 shows to him as ⚡')).toBeGreaterThan(server.indexOf('React first, then do the work.'))
+  expect(server.indexOf('your 👀 shows to him as ⚡')).toBeLessThan(server.indexOf('Reaction events arrive as'))
+})
