@@ -46,6 +46,7 @@
  */
 
 import { spawn } from 'child_process'
+import { StringDecoder } from 'string_decoder'
 import { homedir } from 'os'
 import { join } from 'path'
 import { threadKey, type GroupPolicy } from './group-gate.ts'
@@ -250,27 +251,45 @@ export async function sayGroupCommand(deps: Pick<CommandDeps, 'answer' | 'stderr
   }
 }
 
-export type OutputRunner = (argv: string[], timeoutMs: number, maxStdout?: number) => Promise<{ rc: number; stdout: string; stderr: string }>
+export type OutputRunner = (argv: string[], timeoutMs: number, maxStdout?: number) => Promise<{ rc: number; stdout: string; stderr: string; truncated: boolean }>
 
-/** Run argv and keep its stdout, up to maxStdout characters. Resolves, never rejects: 127 when it cannot start, 124 when killed at the bound. */
+/** Stdout kept so far by a runner; `truncated` is set once any output is dropped at the bound. */
+export type KeptOutput = { text: string; truncated: boolean }
+
+/**
+ * Keep at most `max` characters of the output, in order, however the pieces
+ * arrive: the kept text is the same whether a stream came in one piece or many.
+ * A piece that does not fit is cut at the bound and marks the output truncated.
+ */
+export function keepPiece(kept: KeptOutput, piece: string, max: number): void {
+  const room = max - kept.text.length
+  if (piece.length <= room) { kept.text += piece; return }
+  if (room > 0) kept.text += piece.slice(0, room)
+  kept.truncated = true
+}
+
+/**
+ * Run argv and keep its stdout, up to maxStdout characters. Resolves, never rejects: 127 when it cannot start, 124 when killed at the bound. `truncated` says output was dropped at maxStdout, so a caller never reads a cut list as the whole of it.
+ */
 export const spawnOutput: OutputRunner = (argv, timeoutMs, maxStdout = 16384) =>
   new Promise(resolve => {
-    let stdout = ''
+    const out: KeptOutput = { text: '', truncated: false }
+    const decoder = new StringDecoder('utf8')
     let stderr = ''
     let done = false
-    const finish = (rc: number) => { if (!done) { done = true; clearTimeout(timer); resolve({ rc, stdout, stderr }) } }
+    const finish = (rc: number) => { if (!done) { done = true; clearTimeout(timer); resolve({ rc, stdout: out.text, stderr, truncated: out.truncated }) } }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'] })
     } catch (e) {
-      resolve({ rc: 127, stdout, stderr: String(e) })
+      resolve({ rc: 127, stdout: '', stderr: String(e), truncated: false })
       return
     }
     const timer = setTimeout(() => { child.kill('SIGKILL'); finish(RC_TIMEOUT) }, timeoutMs)
-    child.stdout?.on('data', d => { if (stdout.length < maxStdout) stdout += String(d) })
+    child.stdout?.on('data', d => keepPiece(out, decoder.write(d), maxStdout))
     child.stderr?.on('data', d => { if (stderr.length < 4096) stderr += String(d) })
     child.on('error', e => { stderr += String(e); finish(127) })
-    child.on('close', code => finish(code ?? 1))
+    child.on('close', code => { keepPiece(out, decoder.end(), maxStdout); finish(code ?? 1) })
   })
 
 export type WhoDeps = {

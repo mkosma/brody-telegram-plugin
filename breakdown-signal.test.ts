@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { repliesToTopicRoot } from './group-gate.ts'
+import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
 import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, linksSignal, ROW_READ_MS, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
 
 const GROUP = '-1009'
@@ -43,7 +44,7 @@ function harness(opts: { tee?: TeeLine[]; run?: Run } = {}) {
   const logs: Record<string, unknown>[] = []
   const calls: { argv: string[]; ms: number }[] = []
   // Every call is recorded once, by the one runner the bridge is handed.
-  const run: Run = opts.run ?? (async () => ({ rc: 0, stdout: rows(mine()), stderr: '' }))
+  const run: Run = opts.run ?? (async () => ({ rc: 0, stdout: rows(mine()), stderr: '', truncated: false }))
   const trackedRun: Run = async (argv, ms) => {
     calls.push({ argv, ms })
     return run(argv, ms)
@@ -305,6 +306,50 @@ test('line: the row id is named, in the spec\'s words', () => {
   expect(breakdownLine({ status: 'found', id: ROW }, 'Grady')).toBe(
     `Monty's post may mark a breakdown in your last post here. Your word on this is row ${ROW}. Declare it and restore, or say plainly why this one is not a breakdown.`,
   )
+})
+
+// --- the runner's cut ---------------------------------------------------------------
+
+test('runner cut: keepPiece keeps at most max characters, and marks what it dropped', () => {
+  const k: KeptOutput = { text: '', truncated: false }
+  keepPiece(k, 'abcdef', 4)
+  expect(k).toEqual({ text: 'abcd', truncated: true })
+  const exact: KeptOutput = { text: '', truncated: false }
+  keepPiece(exact, 'abcd', 4)
+  expect(exact).toEqual({ text: 'abcd', truncated: false })
+  const after: KeptOutput = { text: 'abcd', truncated: false }
+  keepPiece(after, 'x', 4)
+  expect(after).toEqual({ text: 'abcd', truncated: true })
+})
+
+test('runner cut: the same output keeps the same text in one piece or many', () => {
+  const whole = 'y'.repeat(45_550)
+  const one: KeptOutput = { text: '', truncated: false }
+  keepPiece(one, whole, 16_384)
+  const many: KeptOutput = { text: '', truncated: false }
+  for (let i = 0; i < whole.length; i += 8_192) keepPiece(many, whole.slice(i, i + 8_192), 16_384)
+  expect(one.text.length).toBe(16_384)
+  expect(many).toEqual(one)
+  expect(one.truncated).toBe(true)
+})
+
+test('runner cut: spawnOutput keeps 16,384 characters of a larger child output, with rc 0 and truncated', async () => {
+  const r = await spawnOutput([process.execPath, '-e', "process.stdout.write('x'.repeat(45550))"], 20_000)
+  expect(r.rc).toBe(0)
+  expect(r.stdout.length).toBe(16_384)
+  expect(r.truncated).toBe(true)
+})
+
+test('runner cut: spawnOutput with a bound that fits keeps the whole output, not truncated', async () => {
+  const r = await spawnOutput([process.execPath, '-e', "process.stdout.write('x'.repeat(45550))"], 20_000, 4_000_000)
+  expect(r.stdout.length).toBe(45_550)
+  expect(r.truncated).toBe(false)
+})
+
+test('runner cut: a multi-byte character split across pieces is kept whole, not replaced', async () => {
+  const r = await spawnOutput([process.execPath, '-e', "process.stdout.write('\\u00e9'.repeat(30000))"], 20_000, 4_000_000)
+  expect(r.stdout).toBe('\u00e9'.repeat(30_000))
+  expect(r.truncated).toBe(false)
 })
 
 // --- the post log reader ----------------------------------------------------------

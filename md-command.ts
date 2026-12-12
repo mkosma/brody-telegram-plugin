@@ -58,10 +58,11 @@
  */
 
 import { spawn } from 'child_process'
+import { StringDecoder } from 'string_decoder'
 import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { homedir, hostname, tmpdir } from 'os'
 import { dirname, join } from 'path'
-import { WHO_ANSWERER, type CommandMessage, type OutputRunner } from './invite-excuse.ts'
+import { WHO_ANSWERER, keepPiece, type CommandMessage, type KeptOutput, type OutputRunner } from './invite-excuse.ts'
 import { OMF_BIN, OMF_TIMEOUT_MS, REASON_MAX, failureReason, stripPaths } from './omf-tap.ts'
 
 export const MD_BIN = join(homedir(), '.local', 'bin', 'extract-page-text-as-markdown')
@@ -400,15 +401,16 @@ export function appendMdLog(entry: Record<string, unknown>, file: string = MD_LO
  */
 export const spawnGroupOutput: OutputRunner = (argv, timeoutMs, maxStdout = 16384) =>
   new Promise(resolve => {
-    let stdout = ''
+    const out: KeptOutput = { text: '', truncated: false }
+    const decoder = new StringDecoder('utf8')
     let stderr = ''
     let done = false
-    const finish = (rc: number) => { if (!done) { done = true; clearTimeout(timer); resolve({ rc, stdout, stderr }) } }
+    const finish = (rc: number) => { if (!done) { done = true; clearTimeout(timer); resolve({ rc, stdout: out.text, stderr, truncated: out.truncated }) } }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     } catch (e) {
-      resolve({ rc: 127, stdout, stderr: String(e) })
+      resolve({ rc: 127, stdout: '', stderr: String(e), truncated: false })
       return
     }
     const timer = setTimeout(() => {
@@ -420,8 +422,8 @@ export const spawnGroupOutput: OutputRunner = (argv, timeoutMs, maxStdout = 1638
       }
       finish(RC_TIMEOUT)
     }, timeoutMs)
-    child.stdout?.on('data', d => { if (stdout.length < maxStdout) stdout += String(d) })
+    child.stdout?.on('data', d => keepPiece(out, decoder.write(d), maxStdout))
     child.stderr?.on('data', d => { if (stderr.length < 4096) stderr += String(d) })
     child.on('error', e => { stderr += String(e); finish(127) })
-    child.on('close', code => finish(code ?? 1))
+    child.on('close', code => { keepPiece(out, decoder.end(), maxStdout); finish(code ?? 1) })
   })
