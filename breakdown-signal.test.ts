@@ -88,6 +88,15 @@ test('signal: each swearing word fires the swear category', () => {
   }
 })
 
+test('signal: bullshit, ffs and crap (crappy) fire swear as whole words, any case', () => {
+  for (const w of ['bullshit', 'BULLSHIT', 'ffs', 'Ffs', 'crap', 'Crappy', 'crappy']) {
+    expect(signalsIn(`${w} this one`)).toEqual(['swear'])
+  }
+  expect(signalsIn('Too much crap to read')).toEqual(['swear'])
+  expect(signalsIn('the scrap heap and the crapper')).toEqual([])
+  expect(signalsIn('the bullshitting continues')).toEqual([])
+})
+
 test('signal: each correction phrase fires the correction category', () => {
   for (const p of [
     "that's wrong", 'that’s wrong', 'this is not true', 'not true at all', 'you said it was closed',

@@ -35,8 +35,13 @@ import type { OutputRunner } from './invite-excuse.ts'
 /** Copied from corrections-and-admissions.py, CORRECT (agents e72022b1). */
 export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|true|so|correct))\b|\bnot true\b|\bincorrect\b|\byou said\b|\bwhy did(n'?t)? you\b|\bages ago\b|\b(already|i) told you\b|\bhallucinat\w*|\bnot what i (asked|said)\b|\bstop\b.{0,20}\b(doing|saying)\b|\bi did not (ask|say)\b/i
 
-/** Copied from corrections-and-admissions.py, SWEAR (agents e72022b1). */
-export const SWEAR_RE = /\bf+u+c+k\w*|\bshit\w*|\bwtf\b|\bdamn\w*|\bgoddam\w*/i
+/**
+ * Copied from corrections-and-admissions.py, SWEAR (agents e72022b1), plus three
+ * of Monty's own swears that the copy missed: "bullshit" (no word start before
+ * "shit"), "ffs" and "crap" (with "crappy"), whole words only
+ * (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12, item 3).
+ */
+export const SWEAR_RE = /\bf+u+c+k\w*|\bshit\w*|\bwtf\b|\bdamn\w*|\bgoddam\w*|\bbullshit\b|\bffs\b|\bcrap(?:py)?\b/i
 
 /**
  * Two or more exclamation marks in a row. Not a breakdown by itself: he uses it
