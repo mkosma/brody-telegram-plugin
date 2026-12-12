@@ -123,7 +123,7 @@ test('target rule (a): a reply to a message of this bot makes this bridge the ta
   const mark = await breakdownSignal(deps, post({ reply_to_id: 11, reply_to_from: 'mk_brodybot' }))
   expect(logs).toHaveLength(1)
   expect(logs[0]).toMatchObject({ target: true, rule: 'a', delivered: true, breakdown_of: 11, own_last_message_id: 11, signals: ['correction'], row_id: ROW })
-  expect(mark).toEqual({ breakdown_signal: 'correction', breakdown_of: '11', breakdown_line: breakdownLine({ status: 'found', id: ROW }) })
+  expect(mark).toEqual({ breakdown_signal: 'correction', breakdown_of: '11', breakdown_line: breakdownLine({ status: 'found', id: ROW }, 'Grady') })
 })
 
 test('target rule (b): this bot\'s own last post is the most recent before his makes it the target', async () => {
@@ -252,9 +252,13 @@ test('row read: a timeout says the row could not be read, never that none exists
   expect(logs[0]).toMatchObject({ row_id: null, row_reason: 'timeout' })
 })
 
-test('row read: a successful read with no row says the word is not given yet', async () => {
+test('row read: a successful read with no linked row says what was read, and how to link one', async () => {
   const { deps } = harness({ tee: OWN_LAST, run: async () => ({ rc: 0, stdout: '[]', stderr: '' }) })
-  expect((await breakdownSignal(deps, post()))?.breakdown_line).toContain('You have not given this word yet.')
+  const line = (await breakdownSignal(deps, post()))?.breakdown_line ?? ''
+  expect(line).toContain('No open intention of yours is linked to this signal; if you gave this word, link it: ')
+  expect(line).toContain('promise-store amend --id ROW --field held_by --value breakdown-signal --why WHY --authored-by Grady.')
+  expect(line).not.toContain('not given')
+  expect(breakdownLine({ status: 'none' }, 'Vera')).toContain('--authored-by Vera.')
 })
 
 test('row read: any failure to read says the row could not be read, never that none exists', async () => {
@@ -275,7 +279,7 @@ test('row read: any failure to read says the row could not be read, never that n
 })
 
 test('line: the row id is named, in the spec\'s words', () => {
-  expect(breakdownLine({ status: 'found', id: ROW })).toBe(
+  expect(breakdownLine({ status: 'found', id: ROW }, 'Grady')).toBe(
     `Monty's post may mark a breakdown in your last post here. Your word on this is row ${ROW}. Declare it and restore, or say plainly why this one is not a breakdown.`,
   )
 })

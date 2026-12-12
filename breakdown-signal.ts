@@ -209,13 +209,17 @@ export async function readBreakdownRow(agent: string, run: OutputRunner): Promis
   return row?.id ? { status: 'found', id: String(row.id) } : { status: 'none' }
 }
 
-/** The line the agent sees, as the spec words it. */
-export function breakdownLine(row: RowRead): string {
+/**
+ * The line the agent sees, as the spec words it. A "none" says only what was
+ * read: no open intention is linked, and how to link one (the brief's item 2).
+ */
+export function breakdownLine(row: RowRead, agent: string): string {
   const head = "Monty's post may mark a breakdown in your last post here."
   const tail = 'Declare it and restore, or say plainly why this one is not a breakdown.'
   if (row.status === 'found') return `${head} Your word on this is row ${row.id}. ${tail}`
   if (row.status === 'timeout' || row.status === 'unread') return `${head} Your word on this could not be read. ${tail}`
-  return `${head} You have not given this word yet. ${tail}`
+  return `${head} No open intention of yours is linked to this signal; if you gave this word, link it: `
+    + `promise-store amend --id ROW --field held_by --value ${WORD_LINK} --why WHY --authored-by ${agent}. ${tail}`
 }
 
 /**
@@ -287,7 +291,7 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   return {
     breakdown_signal: signals.join(','),
     breakdown_of: String(breakdownOf),
-    breakdown_line: breakdownLine(row),
+    breakdown_line: breakdownLine(row, deps.agent),
   }
 }
 
