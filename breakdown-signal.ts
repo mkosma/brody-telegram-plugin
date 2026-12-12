@@ -45,15 +45,16 @@ const QUOTED_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g
 export const ROW_READ_MS = 2_000
 
 /**
- * The words that mark the agent's own word in promise-store (Part 1 of the
- * spec): an open intention containing both, case-insensitively. The phrase
- * "declare the breakdown" matched none of the live intentions (brief ruling 3).
+ * The code name the agent's word links to: an open intention of the agent's
+ * whose held_by names this (promise-store amend --field held_by). A link, not a
+ * wording: each agent words its own word, so no text match can find it
+ * (BRIEF-breakdown-signal-finds-the-word-2026-12-12, finding 1).
  */
-export const WORD_PARTS = ['breakdown', 'restor'] as const
+export const WORD_LINK = 'breakdown-signal'
 
-export function isWordText(text: string): boolean {
-  const lower = text.toLowerCase()
-  return WORD_PARTS.every(part => lower.includes(part))
+/** Does a held_by value name the signal? Tokens, so 'breakdown-signal-old' does not. */
+export function linksSignal(heldBy: unknown): boolean {
+  return typeof heldBy === 'string' && heldBy.split(/[,\s]+/).includes(WORD_LINK)
 }
 
 /** One line of this bridge's post log, as far as this module reads it. */
@@ -180,12 +181,17 @@ function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, m
     .sort((a, b) => (a.message_id ?? 0) - (b.message_id ?? 0))
 }
 
+/** One of the agent's own rows as `promise-store mine --json` writes it, as far as this module reads it. */
+export type MineRow = { id?: string; type?: string; principal?: string; given_at?: string; held_by?: string | null }
+
 /**
  * Read the agent's own open word from promise-store, bounded at ROW_READ_MS.
- * A timeout is 'timeout'. Any other failure to read (a thrown runner, a nonzero
- * exit, output that is not a list) is 'unread'. Neither says the agent has no
- * word. Only a successful read with no matching row is 'none' (the brief's
- * ruling 2, which corrects ruling 5 of the spec).
+ * The word is the open intention the agent is the principal of (`mine` also
+ * lists the rows given to it, which are not its word) whose held_by links the
+ * signal. If several match, the newest by given_at. A timeout is 'timeout'. Any
+ * other failure to read (a thrown runner, a nonzero exit, output that is not a
+ * list) is 'unread'. Neither says the agent has no word. Only a successful read
+ * with no linked row is 'none'.
  */
 export async function readBreakdownRow(agent: string, run: OutputRunner): Promise<RowRead> {
   if (!agent || agent === '<Agent>') return { status: 'unread' }
@@ -196,8 +202,10 @@ export async function readBreakdownRow(agent: string, run: OutputRunner): Promis
   let rows: unknown
   try { rows = JSON.parse(r.stdout) } catch { return { status: 'unread' } }
   if (!Array.isArray(rows)) return { status: 'unread' }
-  const row = rows.find((x: { type?: string; text?: string; id?: string }) =>
-    x?.type === 'intention' && typeof x.text === 'string' && isWordText(x.text))
+  const matches = (rows as MineRow[])
+    .filter(x => x?.type === 'intention' && x.principal === agent && linksSignal(x.held_by) && x.id)
+    .sort((a, b) => String(b.given_at ?? '').localeCompare(String(a.given_at ?? '')))
+  const row = matches[0]
   return row?.id ? { status: 'found', id: String(row.id) } : { status: 'none' }
 }
 

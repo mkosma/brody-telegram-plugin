@@ -1,12 +1,12 @@
 // The breakdown signal (breakdown-signal.ts): the signal words, the exclusions,
-// the two target rules, the dropped post, and the row read's three outcomes.
+// the two target rules, the dropped post, and the row read's outcomes.
 // Stubbed runner, post log and log sink: nothing here runs promise-store or
 // writes outside the test.
 import { test, expect } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, ROW_READ_MS, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
+import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, linksSignal, ROW_READ_MS, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
 
 const GROUP = '-1009'
 const BOT = 'MK_BrodyBot'
@@ -16,15 +16,33 @@ const INTENTION = 'INTENTION: When I find that I told Monty something that was n
 
 type Run = BreakdownDeps['run']
 
+// The seven agents' own open intentions, as they stand in the live store on
+// maxi (copied 2026-12-12; ids as Grady's brief lists them). Each is the agent's
+// own wording, which is why the word is found by its link and not its text.
+const SEVEN: { id: string; principal: string; text: string }[] = [
+  { id: '20261211T170251Z-I01', principal: 'Vera', text: 'INTENTION: When a word of mine breaks, or I see it will, I say so that turn to everyone counting on it, in the topic where it was given. I state what I said, that I did not keep it, and what that cost the person relying on it, and I treat step 3 as open until they tell me I have it. I clean up what it left wrong, and I name a change that exists in the world (a check, a record, a fixed instruction), not a resolve to do better.' },
+  { id: '20261211T170342Z-I01', principal: 'Werner', text: 'INTENTION: the turn I see a word of mine is out, or will be, I say so in the topic where it was given, to everyone counting on it; I give my own account of the impact on them, on the fleet, and on Monty, and ask whether I have it; I clean up what I can that turn; and I name the step that stops it recurring as something built or changed, not a resolution.' },
+  { id: '20261211T170306Z-I01', principal: 'Taiichi', text: 'INTENTION: The turn I see that a word of mine is out, or will be, I call it a breakdown, in the topic where the word lives, to everyone counting on it. Then I run the restoration in that order: what I said, that I did not do it, its impact on Monty in his terms, the cleanup done, and the mechanism that keeps it from recurring. A "you\'re right" is not a declaration, and an intention is not the mechanism.' },
+  { id: '20261210T193452Z-I01', principal: 'Grady', text: 'INTENTION: when I have a breakdown (a word of mine not kept, or about to not be kept, including a claim I asserted that turns out false), I declare it in the topic where it happened that same turn and run the five-step restoration in INTEGRITY.md: what I said, that I did not, my own account of its impact on Monty and anyone else it touched, asked whether I have it right, the clean-up done, and the step that changes something in the world so it does not recur.' },
+  { id: '20261211T170239Z-I01', principal: 'Brody', text: 'INTENTION: when I break or will not keep a word of mine, I run the restoration the day I know it: say what I said I would do, say that I did not, own its effect on Monty and anyone counting on it, clean up what it caused, and name the step that keeps it from recurring. No apology, no story. Held by: this row and my session-start read. Broken when: a word of mine is out past the day I knew it, undeclared.' },
+  { id: '20261211T170245Z-I01', principal: 'Page', text: "When a word of mine goes out (a Later I don't bring back when I said, an alert that should have reached him and didn't, a claim about his state or the fleet that proves false), I say so the same day in one line where it happened: what I said, that I didn't do it, what it cost him, what I cleaned up, and the mechanism that keeps it from recurring. No apology, no story." },
+  { id: '20261211T170321Z-I01', principal: 'Maya', text: 'INTENTION (Maya, in my words): when my word goes out, I say so the moment I know, to everyone counting on it; I own what it cost; I clean up what it broke in the world, not just in a record; and I name the one change that keeps it from recurring.' },
+]
+
 function rows(...r: object[]): string {
   return JSON.stringify(r)
+}
+
+/** One of the agent's rows as `promise-store mine --json` writes it. */
+function mine(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: ROW, type: 'intention', principal: 'Grady', given_to: null, given_at: '2026-12-10T12:00:00Z', held_by: WORD_LINK, text: INTENTION, ...over }
 }
 
 function harness(opts: { tee?: TeeLine[]; run?: Run } = {}) {
   const logs: Record<string, unknown>[] = []
   const calls: { argv: string[]; ms: number }[] = []
   // Every call is recorded once, by the one runner the bridge is handed.
-  const run: Run = opts.run ?? (async () => ({ rc: 0, stdout: rows({ id: ROW, type: 'intention', text: INTENTION }), stderr: '' }))
+  const run: Run = opts.run ?? (async () => ({ rc: 0, stdout: rows(mine()), stderr: '' }))
   const trackedRun: Run = async (argv, ms) => {
     calls.push({ argv, ms })
     return run(argv, ms)
@@ -170,32 +188,59 @@ test('dropped post: logged with delivered:false, annotates nothing, and reads no
   expect(calls).toHaveLength(0)
 })
 
-// --- the row read -----------------------------------------------------------------
+// --- the row read: the word is the row the agent is the principal of, linked by held_by ---
 
-test('row read: the agent\'s open intention with the phrase is the row id; the read is bounded at 2 s', async () => {
+test('row read: the agent\'s open intention with held_by linking the signal is the row id; the read is bounded at 2 s', async () => {
   const { deps, calls } = harness({ tee: OWN_LAST })
   await breakdownSignal(deps, post())
   expect(calls).toEqual([{ argv: ['promise-store', 'mine', 'Grady', '--json'], ms: ROW_READ_MS }])
   expect(ROW_READ_MS).toBe(2000)
 })
 
-test('row read: a task, or an intention without the words, is no word', async () => {
-  const run: Run = async () => ({ rc: 0, stdout: rows({ id: 'T1', type: 'task', text: INTENTION }, { id: 'I2', type: 'intention', text: 'something else' }), stderr: '' })
+test('row read: the seven agents\' own texts are each found by their link', async () => {
+  for (const s of SEVEN) {
+    const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: s.id, principal: s.principal, text: s.text })), stderr: '' })
+    expect(await readBreakdownRow(s.principal, run)).toEqual({ status: 'found', id: s.id })
+  }
+})
+
+test('row read: the same seven texts, without the link, are no word (none, never found)', async () => {
+  for (const s of SEVEN) {
+    const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: s.id, principal: s.principal, text: s.text, held_by: null })), stderr: '' })
+    expect(await readBreakdownRow(s.principal, run)).toEqual({ status: 'none' })
+  }
+})
+
+test('row read: a row given to the agent by another principal is not its word', async () => {
+  const run: Run = async () => ({ rc: 0, stdout: rows(mine({ id: 'G1', principal: 'Monty', given_to: 'Grady' })), stderr: '' })
   expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'none' })
-  expect(breakdownLine({ status: 'none' })).toContain('You have not given this word yet.')
 })
 
-test('row read: the words match case-insensitively, in any wording (Grady\'s row, not only the template)', async () => {
-  const grady = 'When I find that I told Monty something that was not so, I declare it and run the five-step Restoration. The Breakdown is named in the topic.'
-  const { deps } = harness({ tee: OWN_LAST, run: async () => ({ rc: 0, stdout: rows({ id: ROW, type: 'intention', text: grady }), stderr: '' }) })
-  expect((await breakdownSignal(deps, post()))?.breakdown_line).toContain(`Your word on this is row ${ROW}.`)
+test('row read: a task, or an intention not linked to the signal, is no word', async () => {
+  const run: Run = async () => ({ rc: 0, stdout: rows(
+    mine({ id: 'T1', type: 'task' }),
+    mine({ id: 'I2', held_by: 'guard-no-utc-to-monty' }),
+    mine({ id: 'I3', held_by: 'breakdown-signal-old' }),
+  ), stderr: '' })
+  expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'none' })
 })
 
-test('row read: an intention with only one of the two words is not the word (a music breakdown, a restore with no breakdown)', async () => {
-  const music = 'When a track stalls mid-set, I name the breakdown and keep the room in the music.'
-  const restore = 'I restore the Roon queue when it drops.'
-  const run: Run = async () => ({ rc: 0, stdout: rows({ id: 'M1', type: 'intention', text: music }, { id: 'R1', type: 'intention', text: restore }), stderr: '' })
-  expect(await readBreakdownRow('Maya', run)).toEqual({ status: 'none' })
+test('row read: several linked rows give the newest by given_at', async () => {
+  const run: Run = async () => ({ rc: 0, stdout: rows(
+    mine({ id: 'OLD', given_at: '2026-12-01T00:00:00Z' }),
+    mine({ id: 'NEW', given_at: '2026-12-09T00:00:00Z' }),
+    mine({ id: 'MID', given_at: '2026-12-05T00:00:00Z' }),
+  ), stderr: '' })
+  expect(await readBreakdownRow('Grady', run)).toEqual({ status: 'found', id: 'NEW' })
+})
+
+test('row read: a held_by naming the signal among other codes links it; a token, not a substring', () => {
+  expect(linksSignal(WORD_LINK)).toBe(true)
+  expect(linksSignal(`${WORD_LINK}, drilled by breakdown-signal.test.ts`)).toBe(true)
+  expect(linksSignal(`x ${WORD_LINK}`)).toBe(true)
+  expect(linksSignal(`${WORD_LINK}-old`)).toBe(false)
+  expect(linksSignal(null)).toBe(false)
+  expect(linksSignal(undefined)).toBe(false)
 })
 
 test('row read: a timeout says the row could not be read, never that none exists', async () => {
