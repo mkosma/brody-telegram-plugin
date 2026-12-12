@@ -991,7 +991,7 @@ const omfTapDeps: OmfTapDeps = {
   run: spawnRunner,
   send: async (chat_id, text, thread_id) => {
     const sent = await bot.api.sendMessage(chat_id, text, { ...(thread_id != null ? { message_thread_id: thread_id } : {}), ...exempt('tap-answer') })
-    if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false }))
+    if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities }))
   },
   stderr: s => process.stderr.write(s),
 }
@@ -1018,6 +1018,26 @@ const omfLookupDeps: TapLookupDeps = {
   stderr: s => process.stderr.write(s),
 }
 
+// An edit the bridge made to a group post, logged from Telegram's answer to
+// it, so the record holds the post as it now stands (post-log.ts). A DM is
+// never logged. A message with no text in the answer (a file, or an inline
+// message) is logged without `rendered`, and the settle sweep leaves it alone.
+function logGroupEdit(
+  msg: { chat: { id: number | string }; message_id: number; message_thread_id?: number; text?: string } | undefined,
+  answer: unknown,
+  markup: unknown,
+): void {
+  if (!msg) return
+  const chat_id = String(msg.chat.id)
+  if (!isGroupChatId(chat_id)) return
+  const a = answer && typeof answer === 'object' ? answer as { text?: string; entities?: unknown[] } : undefined
+  safeTee(tee, outEntry({
+    chat_id, thread_id: msg.message_thread_id ?? undefined, message_id: msg.message_id,
+    text: a?.text ?? msg.text ?? '', edit: true, reply_markup: markup,
+    rendered: a?.text, entities: a?.entities,
+  }))
+}
+
 // Alert buttons (al:, aw:) and the thumbs-down hand-off: alert-tap.ts.
 // Posts are logged like the bridge's other own posts when the chat is a group.
 const alertSend = async (chat_id: string, text: string, opts: SendOpts) => {
@@ -1030,7 +1050,7 @@ const alertSend = async (chat_id: string, text: string, opts: SendOpts) => {
     ...(entities ? { entities, link_preview_options: { is_disabled: true } } : {}),
     ...exempt('tap-answer'),
   })
-  if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false }))
+  if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false, rendered: sent.text, entities: sent.entities }))
   return sent
 }
 const alertTapDeps: AlertTapDeps = {
@@ -1109,7 +1129,14 @@ bot.on('callback_query:data', async ctx => {
   if (tapRow) safeTee(tee, tapRow)
 
   const markTap = () => markTapped(
-    { edit: m => ctx.editMessageReplyMarkup({ reply_markup: m as never, ...exempt('tap-answer') }), stderr: s => process.stderr.write(s) },
+    {
+      edit: async m => {
+        const edited = await ctx.editMessageReplyMarkup({ reply_markup: m as never, ...exempt('tap-answer') })
+        logGroupEdit(tapMsg, edited, m)
+        return edited
+      },
+      stderr: s => process.stderr.write(s),
+    },
     tappedMarkup, raw,
   )
   // A frozen button: the choice was made. Answered here, handed to nobody.
@@ -1144,7 +1171,14 @@ bot.on('callback_query:data', async ctx => {
       // only this button, so Talk and Downgrade stay where they are.
       const tappedText = tapped && 'text' in tapped ? tapped.text : undefined
       void markAcknowledged(
-        { edit: (text, markup) => ctx.editMessageText(text, { reply_markup: markup as never, ...exempt('tap-answer') }), stderr: s => process.stderr.write(s) },
+        {
+          edit: async (text, markup) => {
+            const edited = await ctx.editMessageText(text, { reply_markup: markup as never, ...exempt('tap-answer') })
+            logGroupEdit(tapped, edited, markup)
+            return edited
+          },
+          stderr: s => process.stderr.write(s),
+        },
         tappedMarkup, raw, tappedText, served.acknowledged,
       )
     } else if (served.ok) void markTap()
@@ -1566,7 +1600,7 @@ function commandDeps(ctx: Context, text: string): CommandDeps<Access> {
     saveAccess,
     answer: async (chat_id, answer, thread_id) => {
       const sent = await bot.api.sendMessage(chat_id, answer, thread_id != null ? { message_thread_id: thread_id } : {})
-      safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text: answer, edit: false }))
+      safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text: answer, edit: false, rendered: sent.text, entities: sent.entities }))
     },
     notify: (verb, key) => {
       const threadId = ctx.message?.message_thread_id
@@ -1607,7 +1641,7 @@ const mdDeps: MdDeps = {
       ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities }))
   },
   postFile: async (chat_id, path, filename, caption, thread_id, reply_to) => {
     const sent = await bot.api.sendDocument(chat_id, new InputFile(path, filename), {
@@ -1640,7 +1674,7 @@ const huddleDeps: HuddleDeps = {
       ...(markdown ? { parse_mode: 'MarkdownV2' as const } : {}),
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities }))
     return sent.message_id
   },
 }

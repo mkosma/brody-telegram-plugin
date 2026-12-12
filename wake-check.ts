@@ -283,7 +283,7 @@ async function acknowledge(
     // In a DM this is the 'wake-ack' exemption (outbound.ts).
     const sent = await api.sendMessage(ack.chat_id, ACK_TEXT, { ...(ack.thread_id != null ? { message_thread_id: ack.thread_id } : {}), ...exempt('wake-ack') })
     if (isGroupChatId(ack.chat_id)) {
-      safeTee(tee, outEntry({ chat_id: ack.chat_id, thread_id: ack.thread_id, message_id: sent.message_id, text: ACK_TEXT, edit: false }))
+      safeTee(tee, outEntry({ chat_id: ack.chat_id, thread_id: ack.thread_id, message_id: sent.message_id, text: ACK_TEXT, edit: false, rendered: sent.text, entities: sent.entities }))
     }
   } catch (e) {
     err(`wake-check: acknowledgement not sent: ${describeError(e)}\n`)

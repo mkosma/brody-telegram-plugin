@@ -431,7 +431,10 @@ export type ReplyAccess = {
   chunkMode?: 'length' | 'newline'
 }
 
-type Sent = { message_id: number; entities?: Array<{ type: string; offset: number; length: number }> }
+type Sent = { message_id: number; text?: string; entities?: Array<{ type: string; offset: number; length: number }> }
+
+/** The message Telegram gives back from an edit: its text and entities as they now stand. */
+type Edited = { message_id: number; message_thread_id?: number; reply_to_message?: { message_id: number }; text?: string; entities?: Sent['entities'] }
 
 export type ReplyApi = {
   sendMessage(chat_id: string, text: string, other?: Record<string, unknown>): Promise<Sent>
@@ -488,6 +491,8 @@ export function copyTextProblem(copy_text: unknown): string | undefined {
 type SentPost = {
   message_id: number
   text: string
+  /** Telegram's text of the message, from its answer to the send (post-log.ts). Absent for a file. */
+  rendered?: string
   reply_to?: number
   entities?: Sent['entities']
   file?: boolean
@@ -622,6 +627,7 @@ export async function runReply(
         posts.push({
           message_id: sent.message_id,
           text: chunks[i],
+          rendered: sent.text,
           entities: sent.entities,
           ...(shouldReplyTo ? { reply_to } : {}),
           ...(chunkKeyboard ? { reply_markup: chunkKeyboard } : {}),
@@ -666,7 +672,7 @@ export async function runReply(
     if (isGroupChatId(chat_id)) {
       const entries = posts.map(p => outEntry({
         chat_id, thread_id: message_thread_id, message_id: p.message_id, reply_to: p.reply_to, text: p.text, edit: false,
-        reply_markup: p.reply_markup,
+        reply_markup: p.reply_markup, rendered: p.rendered, entities: p.entities,
       }))
       const writeAll = () => { for (const e of entries) safeTee(deps.tee, e) }
       // Relay only a reply that went out whole, and only its text.
@@ -730,7 +736,7 @@ export type EditApi = {
     message_id: number,
     text: string,
     other?: Record<string, unknown>,
-  ): Promise<true | { message_id: number; message_thread_id?: number; reply_to_message?: { message_id: number } }>
+  ): Promise<true | Edited>
 }
 
 export async function runEditMessage(
@@ -761,6 +767,8 @@ export async function runEditMessage(
       reply_to: msg?.reply_to_message?.message_id,
       text: args.text as string,
       edit: true,
+      rendered: msg?.text,
+      entities: msg?.entities,
     }))
   }
   return { content: [{ type: 'text', text: `edited (id: ${id})` }] }

@@ -123,6 +123,40 @@ export function teeButtons(markup: unknown): TeeButton[] | undefined {
   return out.length ? out : undefined
 }
 
+/**
+ * One button as the whole keyboard keeps it: every field Telegram was sent
+ * (style, url, callback_data, ...), except a copy_text payload, which is
+ * replaced by `copy: true`. The copied text is a command for Monty and never
+ * enters the record, so a copy button can be seen but not put back.
+ */
+export type TeeKeyButton = Record<string, unknown>
+
+/**
+ * The keyboard of an outbound message's reply_markup as the log keeps it, one
+ * array per row. No markup, or one with no rows, is []: the message has no
+ * keyboard, which is also what Telegram leaves after an edit with none.
+ */
+export function teeKeyboard(markup: unknown): TeeKeyButton[][] {
+  const rows = (markup as { inline_keyboard?: unknown } | undefined)?.inline_keyboard
+  if (!Array.isArray(rows)) return []
+  return rows.map(row => (Array.isArray(row)
+    ? (row as Array<Record<string, unknown> | undefined>).flatMap(b => {
+      if (!b) return []
+      if (b.copy_text === undefined) return [{ ...b }]
+      const { copy_text: _payload, ...rest } = b
+      return [{ ...rest, copy: true }]
+    })
+    : []))
+}
+
+/**
+ * One line for an outbound message, out or edit. `rendered` and `entities` are
+ * Telegram's own text and entities for the message, from its answer to the
+ * send or the edit: the only copy that can be put back exactly. Without
+ * `rendered` the line carries no entities either, because nothing says what
+ * the message holds; a reader must not assume it has none. Entities are []
+ * when Telegram sent none.
+ */
 export function outEntry(p: {
   chat_id: string
   thread_id?: number
@@ -132,6 +166,10 @@ export function outEntry(p: {
   edit: boolean
   /** The reply_markup the message was sent (or edited) with, if any. */
   reply_markup?: unknown
+  /** Telegram's text of the message, as its answer gave it. */
+  rendered?: string
+  /** Telegram's entities for `rendered`; [] when there are none. */
+  entities?: unknown[]
 }): Record<string, unknown> {
   const buttons = teeButtons(p.reply_markup)
   return {
@@ -144,6 +182,8 @@ export function outEntry(p: {
     text: p.text,
     edit: p.edit,
     ...(buttons ? { buttons } : {}),
+    keyboard: teeKeyboard(p.reply_markup),
+    ...(p.rendered !== undefined ? { rendered: p.rendered, entities: p.entities ?? [] } : {}),
   }
 }
 
