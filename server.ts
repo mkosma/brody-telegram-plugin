@@ -39,7 +39,7 @@ import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePosts
 import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
 import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
-import { type GroupPolicy } from './group-gate.ts'
+import { repliesToTopicRoot, type GroupPolicy } from './group-gate.ts'
 import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
 import { relayTags, RelayLimiter, spawnRunner, readRoster, type RelayRequest } from './tag-relay.ts'
 import {
@@ -1736,6 +1736,9 @@ async function handleInbound(
   // Monty's post that carries a breakdown signal marks the inbound event of the
   // agent he answered (breakdown-signal.ts). Started here, awaited below with
   // the other stamps; logged whatever the gate decides, and never rejects.
+  // In a forum a plain post carries the topic root as reply_to_message: no reply
+  // at all, so rule (a) does not count it (group-gate.ts repliesToTopicRoot).
+  const topicRoot = repliesToTopicRoot(ctx.message)
   const breakdown = breakdownSignal(breakdownDeps, {
     chat_id: ctx.chat ? String(ctx.chat.id) : '',
     chat_type: ctx.chat?.type,
@@ -1743,8 +1746,8 @@ async function handleInbound(
     message_id: ctx.message?.message_id,
     text,
     monty: ctx.from != null && ctx.from.is_bot !== true && loadAccess().allowFrom.includes(String(ctx.from.id)),
-    reply_to_id: ctx.message?.reply_to_message?.message_id,
-    reply_to_from: ctx.message?.reply_to_message?.from?.username,
+    reply_to_id: topicRoot ? undefined : ctx.message?.reply_to_message?.message_id,
+    reply_to_from: topicRoot ? undefined : ctx.message?.reply_to_message?.from?.username,
     delivered: result.action === 'deliver',
   })
 

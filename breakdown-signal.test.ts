@@ -6,6 +6,7 @@ import { test, expect } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { repliesToTopicRoot } from './group-gate.ts'
 import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, linksSignal, ROW_READ_MS, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
 
 const GROUP = '-1009'
@@ -175,6 +176,28 @@ test('target: a post that is not Monty\'s, or is not in a group, is not a signal
   expect(await breakdownSignal(deps, post({ monty: false }))).toBeUndefined()
   expect(await breakdownSignal(deps, post({ chat_type: 'private' }))).toBeUndefined()
   expect(logs).toHaveLength(0)
+})
+
+test('rule (a): a plain post in a topic this bot created is the topic root, not a reply to the bot', async () => {
+  // In a forum every plain post carries the topic root as reply_to_message, and
+  // in a topic this bot created the root is the bot's own message.
+  const plain = { message_thread_id: 38, reply_to_message: { message_id: 38, from: { username: BOT } } }
+  expect(repliesToTopicRoot(plain)).toBe(true)
+  // The call site passes no reply for a root (server.ts), so the post is rule (b).
+  const { deps, logs } = harness({ tee: OWN_LAST })
+  await breakdownSignal(deps, post({ reply_to_from: undefined }))
+  expect(logs[0]).toMatchObject({ target: true, rule: 'b', breakdown_of: 11 })
+})
+
+test('rule (a): a true reply to a message of this bot is not the topic root', () => {
+  expect(repliesToTopicRoot({ message_thread_id: 38, reply_to_message: { message_id: 11, from: { username: BOT } } })).toBe(false)
+})
+
+test('rule (a): the bridge passes no reply to the signal when the post is the topic root', () => {
+  const server = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
+  expect(server).toContain('const topicRoot = repliesToTopicRoot(ctx.message)')
+  expect(server).toContain('reply_to_id: topicRoot ? undefined : ctx.message?.reply_to_message?.message_id')
+  expect(server).toContain('reply_to_from: topicRoot ? undefined : ctx.message?.reply_to_message?.from?.username')
 })
 
 // --- the dropped post -------------------------------------------------------------
