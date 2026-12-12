@@ -888,3 +888,58 @@ test('signal hook: a throwing onSignal leaves the post marked as it would be', a
   expect(await breakdownSignal(deps, post())).toMatchObject({ breakdown_of: '11' })
   expect(h.logs).toHaveLength(1)
 })
+
+// --- fourth build: the latest fleet post is read from received lines too (item 1) ---
+
+/** Werner's own older post in topic 38, on maxi: not the latest. */
+const WERNER_OLDER: TeeFile = { bot: 'MK_WernerBot', lines: [
+  { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 9, text: 'Werner: old', ts: ago(20) },
+] }
+
+test('rule (c), maxi: Maya\'s post, received here, is the latest fleet post; an older Werner post is not named', async () => {
+  // Maya's bridge is on mini, so on maxi her post is in the logs only as a line this bridge received.
+  const brody: TeeLine[] = [
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 11, from_user: 'MK_MayaBot', from_id: '333', from_is_bot: true, text: 'Maya: status', ts: ago(0.5) },
+  ]
+  const h = harness({ tee: brody })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: brody }, WERNER_OLDER])
+  const mark = await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Brody') }))
+  expect(h.logs[0]).toMatchObject({ target: true, rule: 'c', top_bot: 'MK_MayaBot', breakdown_of: 11, top_fleet_age_s: 1800 })
+  expect(mark?.breakdown_line).toContain("The latest post before his was Maya's.")
+})
+
+test('rule (c), mini: Grady\'s post, received by Maya\'s bridge, is the latest; Maya, the responder, is marked', async () => {
+  // Only Maya's log is on mini, so Grady's post is in it as a line this bridge received.
+  const maya: TeeLine[] = [
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 9, text: 'Maya: old', ts: ago(30) },
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 11, from_user: 'MK_GradyBot', from_id: '444', from_is_bot: true, text: 'Grady: status', ts: ago(0.5) },
+  ]
+  const h = harness({ tee: maya })
+  const deps = asBridge(h, 'MK_MayaBot', 'Maya', [{ bot: 'MK_MayaBot', lines: maya }])
+  const mark = await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Maya') }))
+  expect(h.logs[0]).toMatchObject({ target: true, rule: 'c', top_bot: 'MK_GradyBot', breakdown_of: 11 })
+  expect(mark?.breakdown_line).toContain("The latest post before his was Grady's.")
+})
+
+test('rule (c): the higher message id wins between a bridge\'s own post and a received one', async () => {
+  // Page's post (its out line, id 11) and Maya's received post (id 12): Maya's is the latest.
+  const brody: TeeLine[] = [
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 12, from_user: 'MK_MayaBot', from_id: '333', from_is_bot: true, text: 'Maya: status', ts: ago(0.5) },
+  ]
+  const h = harness({ tee: brody })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: brody }, PAGE_LOG])
+  await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Brody') }))
+  expect(h.logs[0]).toMatchObject({ rule: 'c', top_bot: 'MK_MayaBot', breakdown_of: 12 })
+})
+
+test('rule (c): a received line from a bot that is not a fleet bot, or from a person, is not the latest fleet post', async () => {
+  const brody: TeeLine[] = [
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 11, from_user: 'MK_MayaBot', from_id: '333', from_is_bot: true, text: 'Maya: status', ts: ago(0.5) },
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 12, from_user: 'SomeOtherBot', from_id: '555', from_is_bot: true, text: 'other bot', ts: ago(0.2) },
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 12, from_user: 'Someone', from_id: '666', from_is_bot: false, text: 'a person', ts: ago(0.2) },
+  ]
+  const h = harness({ tee: brody })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: brody }])
+  await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Brody') }))
+  expect(h.logs[0]).toMatchObject({ rule: 'c', top_bot: 'MK_MayaBot', breakdown_of: 11 })
+})

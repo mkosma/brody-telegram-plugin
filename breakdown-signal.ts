@@ -84,6 +84,10 @@ export type TeeLine = {
   message_id?: number | null
   /** The sender's Telegram id, on an inbound line. */
   from_id?: string | null
+  /** The sender's username, on an inbound line: MK_<Agent>Bot for a fleet bot. */
+  from_user?: string | null
+  /** Whether the sender is a bot, on an inbound line. */
+  from_is_bot?: boolean
   text?: string
   edit?: boolean
   /** When the line was written, ISO 8601. */
@@ -240,6 +244,22 @@ function isMontyLine(deps: BreakdownDeps, e: TeeLine): boolean {
   return e.dir === 'in' && e.from_id != null && deps.isMonty(e.from_id)
 }
 
+/** A fleet bot's username: MK_<Agent>Bot. */
+const FLEET_USER_RE = /^MK_.+Bot$/i
+
+/**
+ * The fleet bot that wrote a line, or null for anyone else. A line this bridge
+ * wrote (out) is its own file's bot. A line it received (in) is by the bot named
+ * in from_user, when from_is_bot says a bot sent it. A bridge on a host sees
+ * another bot's post only as a received line when that bot's own log is on
+ * another host (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12, fourth build, item 1).
+ */
+export function fleetBotOf(file: string, e: TeeLine): string | null {
+  if (e.dir === 'out') return file
+  if (e.dir === 'in' && e.from_is_bot === true && typeof e.from_user === 'string' && FLEET_USER_RE.test(e.from_user)) return e.from_user
+  return null
+}
+
 /** The posts in this chat and topic before Monty's, oldest first. Edits are not posts. */
 export function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, message_id: number): TeeLine[] {
   return tee
@@ -380,9 +400,10 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   const topMs = ownTop?.ts ? Date.parse(ownTop.ts) : NaN
   const topAgeS = ownTop && !Number.isNaN(topMs) ? Math.round((now - topMs) / 1000) : null
 
-  // The latest post by any fleet bot before his, and the bot that wrote it: its own line is in that bot's file.
+  // The latest post by any fleet bot before his, and the bot that wrote it: the bot's own line in its file, or a line any bridge here received from it.
+  // Both kinds are read, and the higher message id is the latest.
   const fleetLines = set.files.flatMap(f => priorPosts(f.lines, p.chat_id, thread, p.message_id)
-    .filter(e => e.dir === 'out' && !e.edit).map(e => ({ bot: f.bot, e })))
+    .flatMap(e => { const bot = fleetBotOf(f.bot, e); return bot === null ? [] : [{ bot, e }] }))
   const fleetTop = fleetLines.sort((a, b) => (a.e.message_id ?? 0) - (b.e.message_id ?? 0)).pop()
   const fleetMs = fleetTop?.e.ts ? Date.parse(fleetTop.e.ts) : NaN
   const fleetAgeS = fleetTop && !Number.isNaN(fleetMs) ? Math.round((now - fleetMs) / 1000) : null
