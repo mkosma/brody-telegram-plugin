@@ -59,6 +59,7 @@ import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResp
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
+import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
@@ -581,6 +582,19 @@ mcp.setNotificationHandler(
 
 // Pins (pin.ts): this session's own sends, and the pin record in the state dir.
 const sentPosts = new SentPosts()
+// Settled asks are crossed out (settle.ts). Each bridge edits only its own bot's posts.
+const settleDeps: SettleDeps = {
+  bot: () => botUsername || undefined,
+  readWaits: () => readWaitsOnMonty(spawnOutput),
+  readPostLines: bot => readPostLogLines(TEE_DIR, bot),
+  edit: (chat_id, message_id, text, other) => bot.api.editMessageText(chat_id, message_id, text, other as never),
+  zone: () => resolveZone(spawnOutput),
+  store: fileSettleStore(join(STATE_DIR, 'settled.json')),
+  tee,
+  log: appendSettleLog(),
+  stderr: s => process.stderr.write(s),
+}
+
 const pinDeps: PinDeps & SweepDeps = {
   api: {
     pinChatMessage: (chat_id, message_id, other) => bot.api.pinChatMessage(chat_id, message_id, other),
@@ -2026,6 +2040,17 @@ void (async () => {
   const pinSweep = () => { void sweepPins(pinDeps).catch(err => process.stderr.write(`pin: sweep failed: ${err}\n`)) }
   pinSweep()
   setInterval(pinSweep, PIN_SWEEP_MS).unref()
+  // Settled asks (settle.ts). One pass at a time: a slow read must never let a second one edit the same post.
+  let settling = false
+  const settleSweep = () => {
+    if (settling) return
+    settling = true
+    sweepSettled(settleDeps)
+      .catch(err => process.stderr.write(`settle: sweep failed: ${err}\n`))
+      .finally(() => { settling = false })
+  }
+  settleSweep()
+  setInterval(settleSweep, SETTLE_SWEEP_MS).unref()
   for (let attempt = 1; ; attempt++) {
     try {
       await bot.start({
