@@ -9,7 +9,8 @@ import { join } from 'path'
 import { repliesToTopicRoot } from './group-gate.ts'
 import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
 import { mkdirSync } from 'fs'
-import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, ROW_READ_MS, ROW_LIST_MAX_CHARS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
+import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, markedByBridge, ROW_READ_MS, ROW_LIST_MAX_CHARS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
+import { appendFileSync } from 'fs'
 
 const GROUP = '-1009'
 const BOT = 'MK_BrodyBot'
@@ -630,4 +631,64 @@ test('bridge: the inbound event carries the mark, and the mark comes from breakd
   const server = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   expect(server).toContain('breakdownSignal(breakdownDeps')
   expect(server).toContain('...(mark ?? {})')
+})
+
+// --- the marks a reaction reads (second build, item 3) ---------------------------------
+
+/** A breakdown-log line as the bridge writes it, with the fields markedByBridge reads. */
+function markLine(over: Record<string, unknown> = {}): string {
+  return JSON.stringify({ ts: '2026-12-12T12:00:00.000Z', chat_id: GROUP, thread_id: 7, message_id: 900, signals: ['swear'], bot: BOT, target: true, rule: 'a', delivered: true, row_id: ROW, ...over })
+}
+
+function markFile(lines: string[]): string {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-marks-'))
+  const file = join(dir, 'breakdown-signals.jsonl')
+  writeFileSync(file, lines.map(l => l + '\n').join(''))
+  return file
+}
+
+test('marks: a delivered target line this bot wrote marks its message', () => {
+  const file = markFile([markLine()])
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(true)
+  // The bot name is read without case, as the module reads it everywhere.
+  expect(markedByBridge(file, BOT.toLowerCase(), GROUP, 900)).toBe(true)
+})
+
+test('marks: a line that names another bot does not mark the message', () => {
+  const file = markFile([markLine({ bot: 'MK_VeraBot' })])
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(false)
+})
+
+test('marks: a line with target false, or delivered false, does not mark the message', () => {
+  const file = markFile([markLine({ target: false, rule: null }), markLine({ delivered: false, row_reason: 'not-delivered' })])
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(false)
+})
+
+test('marks: another message, or another chat, is not marked', () => {
+  const file = markFile([markLine({ message_id: 901 }), markLine({ chat_id: '-2000', message_id: 900 })])
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(false)
+})
+
+test('marks: a file that is missing, or cannot be read, marks nothing', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-marks-'))
+  expect(markedByBridge(join(dir, 'absent.jsonl'), BOT, GROUP, 900)).toBe(false)
+  // A directory is not a readable log: the read throws, and the answer is no mark.
+  expect(markedByBridge(dir, BOT, GROUP, 900)).toBe(false)
+})
+
+test('marks: a bad line is skipped, and a good line after it still marks', () => {
+  const file = markFile(['{not json', markLine()])
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(true)
+})
+
+test('marks: the file is read at each call, so a line written later marks at once', () => {
+  const file = markFile([markLine({ message_id: 901 })])
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(false)
+  appendFileSync(file, markLine() + '\n')
+  expect(markedByBridge(file, BOT, GROUP, 900)).toBe(true)
+})
+
+test('marks: with no bot name yet, nothing is marked', () => {
+  const file = markFile([markLine()])
+  expect(markedByBridge(file, '', GROUP, 900)).toBe(false)
 })

@@ -29,7 +29,7 @@
  * can see which bridges heard the post.
  */
 
-import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readSync } from 'fs'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync } from 'fs'
 import { join } from 'path'
 import { isGroupChatType, TEE_DIR } from './post-log.ts'
 import type { OutputRunner } from './invite-excuse.ts'
@@ -456,4 +456,31 @@ export function appendBreakdownLog(entry: Record<string, unknown>, stderr: (s: s
   } catch (err) {
     stderr(`telegram channel: breakdown log write failed (post unaffected): ${err}\n`)
   }
+}
+
+/**
+ * Is this message one this bridge marked with a breakdown signal? Its own lines in
+ * the breakdown log say so: this bot wrote them, with target and delivered both
+ * true, for this chat and message. Read from the file at each call, so a restart
+ * forgets nothing. A file that cannot be read marks nothing, so the caller sends
+ * the reaction as it was given (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12,
+ * second build, item 3).
+ */
+export function markedByBridge(file: string, bot: string, chat_id: string, message_id: number): boolean {
+  if (bot === '') return false
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return false
+  }
+  for (const line of text.split('\n')) {
+    if (!line) continue
+    let e: Record<string, unknown>
+    try { e = JSON.parse(line) as Record<string, unknown> } catch { continue }
+    if (e.target === true && e.delivered === true
+      && typeof e.bot === 'string' && e.bot.toLowerCase() === bot.toLowerCase()
+      && String(e.chat_id) === String(chat_id) && e.message_id === message_id) return true
+  }
+  return false
 }
