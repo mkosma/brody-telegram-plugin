@@ -38,6 +38,13 @@ export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|t
 /** Copied from corrections-and-admissions.py, SWEAR (agents e72022b1). */
 export const SWEAR_RE = /\bf+u+c+k\w*|\bshit\w*|\bwtf\b|\bdamn\w*|\bgoddam\w*/i
 
+/**
+ * Two or more exclamation marks in a row. Not a breakdown by itself: he uses it
+ * when he is delighted as well as when he is angry or urgent, so the agent reads
+ * which (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12, item 2).
+ */
+export const EMPHASIS_RE = /!{2,}/
+
 /** Quoted text is not Monty speaking to the agent: a phrase inside quotes is no signal. */
 const QUOTED_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g
 
@@ -158,14 +165,16 @@ function hits(re: RegExp, body: string, lastPost: string | undefined): boolean {
 }
 
 /**
- * The signal categories in Monty's text: "correction", "swear", or both. The
- * agent's last post, when given, is where a song title is looked for.
+ * The signal categories in Monty's text: "correction", "swear", "emphasis", or
+ * any of them. The agent's last post, when given, is where a song title is
+ * looked for.
  */
 export function signalsIn(text: string, lastPost?: string): string[] {
   const body = straight(text).replace(QUOTED_RE, ' ')
   const out: string[] = []
   if (hits(CORRECT_RE, body, lastPost)) out.push('correction')
   if (hits(SWEAR_RE, body, lastPost)) out.push('swear')
+  if (hits(EMPHASIS_RE, body, lastPost)) out.push('emphasis')
   return out
 }
 

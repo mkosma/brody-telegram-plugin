@@ -118,6 +118,24 @@ test('signal: a song title the agent just played is not a signal', () => {
   expect(signalsIn("That's wrong, you said it", lastPost)).toEqual(['correction'])
 })
 
+test('signal: two or more exclamation marks in a row fire emphasis; one does not', () => {
+  expect(signalsIn('That works for me!!')).toEqual(['emphasis'])
+  expect(signalsIn('Great result!!!!!!!!!')).toEqual(['emphasis'])
+  expect(signalsIn('That works for me!')).toEqual([])
+  expect(signalsIn('Ship it! Then stop! Then rest!')).toEqual([])
+})
+
+test('signal: exclamation marks inside quotes are no signal', () => {
+  expect(signalsIn('He wrote "great!!" in the doc')).toEqual([])
+  expect(signalsIn('the `wow!!` token in the code')).toEqual([])
+})
+
+test('signal: a song title with "!!" that the agent\'s last post named is not a signal', () => {
+  const lastPost = 'Now playing: Hey Joe!! by Jimi Hendrix, on the WiiM + 1.'
+  expect(signalsIn('Hey Joe!! is on now', lastPost)).toEqual([])
+  expect(signalsIn('Hey Joe!! is on now')).toEqual(['emphasis'])
+})
+
 // --- the targets ------------------------------------------------------------------
 
 test('target rule (a): a reply to a message of this bot makes this bridge the target', async () => {
