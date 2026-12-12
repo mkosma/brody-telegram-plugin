@@ -54,9 +54,9 @@ test('peer posts: a log read cut at its bound holds the cursor, so the posts pas
   const stderr: string[] = []
   const run: OutputRunner = async () => ({ rc: 0, stdout: postLine(1) + '\n' + postLine(2) + '\n', stderr: '', truncated: true })
   const deps = peerDeps(run, stderr)
-  const before = deps.seen.cursor
+  deps.seen.cursor = T0 - 60_000
   await pollPeerPosts(deps)
-  expect(deps.seen.cursor).toBe(before)
+  expect(deps.seen.cursor).toBe(T0 - 60_000)
   expect(stderr.some(l => l.includes('the cursor is held'))).toBe(true)
 })
 
