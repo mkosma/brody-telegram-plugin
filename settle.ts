@@ -96,18 +96,28 @@ export type SweepReport = { status: SweepStatus; rows: number }
 
 // --- pure helpers -----------------------------------------------------------------
 
-/** A t.me link to a message in a supergroup or a topic: `https://t.me/c/<id>[/<topic>]/<message>`. */
+/**
+ * A t.me link to a message in a supergroup or a topic: `https://t.me/c/<id>[/<topic>]/<message>`,
+ * with an optional `?` or `#` tail. Both forms, with and without the topic, name the same message.
+ */
+const LINK_BODY = /https:\/\/t\.me\/c\/(\d+)\/(?:(\d+)\/)?(\d+)(?:[?#]\S*)?/
 export function parseLink(url: unknown): { chat_id: string; thread_id: number | null; message_id: number } | undefined {
   if (typeof url !== 'string') return undefined
-  const m = /^https:\/\/t\.me\/c\/(\d+)\/(?:(\d+)\/)?(\d+)$/.exec(url)
+  const m = new RegExp(`^${LINK_BODY.source}$`).exec(url)
   if (!m) return undefined
   return { chat_id: `-100${m[1]}`, thread_id: m[2] ? Number(m[2]) : null, message_id: Number(m[3]) }
 }
 
+/** The message a link names, as a key that two spellings of one message share. */
+export const messageKey = (chat_id: string, message_id: number): string => `${chat_id}/${message_id}`
+const keyOf = (url: unknown): string | undefined => {
+  const p = parseLink(url)
+  return p && messageKey(p.chat_id, p.message_id)
+}
+
 /** Whether a link names this message in this chat. */
 export function linkNames(url: unknown, chat_id: string, message_id: number): boolean {
-  const p = parseLink(url)
-  return p !== undefined && p.chat_id === chat_id && p.message_id === message_id
+  return keyOf(url) === messageKey(chat_id, message_id)
 }
 
 /** His local time in the fleet's form, `5:05p`, in the zone given. */
@@ -145,19 +155,19 @@ export function lineSpans(text: string): Array<{ start: number; end: number }> {
 }
 
 /**
- * Where a link is in a text: each plain occurrence of its URL (not the start of
- * a longer number), and each text_link entity that points at it.
+ * Where a link is in a text: each plain t.me link in the text that names the
+ * same message (either spelling, with or without a topic), and each text_link
+ * entity that names it.
  */
 export function linkRanges(text: string, entities: Ent[], url: string): Array<{ start: number; end: number }> {
   const out: Array<{ start: number; end: number }> = []
-  let i = text.indexOf(url)
-  while (i >= 0) {
-    const end = i + url.length
-    if (!/\d/.test(text.charAt(end))) out.push({ start: i, end })
-    i = text.indexOf(url, i + 1)
+  const want = keyOf(url)
+  if (want === undefined) return out
+  for (const m of text.matchAll(new RegExp(LINK_BODY.source, 'g'))) {
+    if (keyOf(m[0]) === want) out.push({ start: m.index!, end: m.index! + m[0].length })
   }
   for (const e of entities) {
-    if (e.type === 'text_link' && e.url === url) out.push({ start: e.offset, end: e.offset + e.length })
+    if (e.type === 'text_link' && keyOf(e.url) === want) out.push({ start: e.offset, end: e.offset + e.length })
   }
   return out
 }
@@ -372,7 +382,8 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
 
   // An ask is settled when every wait that names it is closed kept or declined.
   const settled = (url: string) => {
-    const named = waits.filter(w => w.link === url || w.yes_link === url)
+    const k = keyOf(url)
+    const named = waits.filter(w => keyOf(w.link) === k || keyOf(w.yes_link) === k)
     return named.length > 0 && named.every(isSettledWord)
   }
   const plans: Plan[] = []
@@ -420,8 +431,12 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
       .filter(s => !rendered.slice(s.start, s.end).endsWith(` ${word}`))
     if (needs.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
     // Every ask this post points to, as the wait rows name them.
-    const pointedTo = [...new Set(waits.flatMap(w => [w.link, w.yes_link]))]
-      .filter((u): u is string => parseLink(u) !== undefined && linkRanges(rendered, ents, u).length > 0)
+    const byMessage = new Map<string, string>()
+    for (const w of waits) for (const u of [w.link, w.yes_link]) {
+      const k = keyOf(u)
+      if (k !== undefined && !byMessage.has(k)) byMessage.set(k, u!)
+    }
+    const pointedTo = [...byMessage.values()].filter(u => linkRanges(rendered, ents, u).length > 0)
     const allSettled = pointedTo.every(settled)
     const keyboard = keyboardOf(post)
     if (!allSettled && hasCopy(keyboard)) {

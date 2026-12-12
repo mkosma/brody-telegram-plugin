@@ -496,3 +496,26 @@ test('the sweep is wired in the bridge beside the pin sweep, one pass at a time,
   const settle = await import('./settle.ts')
   expect(settle.SETTLE_SWEEP_MS).toBe(2 * 60 * 1000)
 })
+
+// --- two spellings of one message --------------------------------------------------------
+
+test('a link with the topic and a link without it name one message, with or without a ? or # tail', () => {
+  const short = 'https://t.me/c/4286764447/9787'
+  const long = 'https://t.me/c/4286764447/9647/9787'
+  expect(parseLink(`${short}?single`)).toEqual({ chat_id: CHAT, thread_id: null, message_id: 9787 })
+  expect(parseLink(`${long}#msg`)).toEqual({ chat_id: CHAT, thread_id: 9647, message_id: 9787 })
+  const text = `a ${short} b ${long}?x=1 c ${ASK_LINK}#y`
+  expect(linkRanges(text, [], short)).toHaveLength(3)
+  expect(linkRanges(text, [], ASK_LINK)).toHaveLength(3)
+  expect(linkRanges(text, [], OTHER_LINK)).toEqual([])
+  expect(linkRanges('x', [{ type: 'text_link', offset: 0, length: 1, url: short }], ASK_LINK)).toEqual([{ start: 0, end: 1 }])
+})
+
+test('a wait named by the short spelling settles the post that carries the long one, and both are edited', async () => {
+  const short = 'https://t.me/c/4286764447/9787'
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}\nKeep` })
+  const r = rig({ waits: [closed('W1', 'kept', { link: short })], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  expect(r.edits.map(e => e.message_id).sort()).toEqual([ASK, 9800])
+  expect(r.edits.find(e => e.message_id === 9800)!.text).toBe(`Pending ${ASK_LINK}${SUFFIX}\nKeep`)
+})
