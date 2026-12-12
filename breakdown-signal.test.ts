@@ -9,7 +9,7 @@ import { join } from 'path'
 import { repliesToTopicRoot } from './group-gate.ts'
 import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
 import { mkdirSync } from 'fs'
-import { breakdownSignal, breakdownLine, agentOfBot, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, markedByBridge, ROW_READ_MS, ROW_LIST_MAX_CHARS, RESPONDER_WAIT_MS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
+import { breakdownSignal, breakdownLine, agentOfBot, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, markedByBridge, BREAKDOWN_LOG, BREAKDOWN_LOGS, ROW_READ_MS, ROW_LIST_MAX_CHARS, RESPONDER_WAIT_MS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
 import { appendFileSync } from 'fs'
 import { runReact } from './outbound.ts'
 
@@ -588,7 +588,7 @@ test('post log: a bad line is skipped; a missing directory is no logs', () => {
 test('post log: every MK_*Bot.jsonl in the directory is read, and no other file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'breakdown-tee-'))
   const line = JSON.stringify({ dir: 'out', chat_id: GROUP, message_id: 1 })
-  for (const f of ['MK_BrodyBot.jsonl', 'MK_MayaBot.jsonl', 'breakdown-signals.jsonl', 'MK_BrodyBot.jsonl.bak', 'other.jsonl']) {
+  for (const f of ['MK_BrodyBot.jsonl', 'MK_MayaBot.jsonl', 'breakdown-signals.jsonl', 'breakdown-signals.ndjson', 'MK_BrodyBot.jsonl.bak', 'other.jsonl']) {
     writeFileSync(join(dir, f), `${line}\n`)
   }
   expect(readTeeSet(dir).files.map(f => f.bot)).toEqual(['MK_BrodyBot', 'MK_MayaBot'])
@@ -887,6 +887,27 @@ test('signal hook: a throwing onSignal leaves the post marked as it would be', a
   const deps: BreakdownDeps = { ...h.deps, onSignal: () => { throw new Error('kick failed') } }
   expect(await breakdownSignal(deps, post())).toMatchObject({ breakdown_of: '11' })
   expect(h.logs).toHaveLength(1)
+})
+
+// --- fourth build: the signal log is breakdown-signals.ndjson, and both names mark (item 2) ---
+
+test('log name: the bridge writes breakdown-signals.ndjson; the old breakdown-signals.jsonl is read for marks too', () => {
+  expect(BREAKDOWN_LOG.endsWith('/breakdown-signals.ndjson')).toBe(true)
+  expect(BREAKDOWN_LOGS).toEqual([BREAKDOWN_LOG, BREAKDOWN_LOG.replace(/breakdown-signals\.ndjson$/, 'breakdown-signals.jsonl')])
+})
+
+test('marks: a mark in the old breakdown-signals.jsonl alone marks, and so does one in the new name alone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-marks-'))
+  const oldFile = join(dir, 'breakdown-signals.jsonl')
+  const newFile = join(dir, 'breakdown-signals.ndjson')
+  writeFileSync(oldFile, markLine({ message_id: 900 }) + '\n')
+  writeFileSync(newFile, markLine({ message_id: 901 }) + '\n')
+  expect(markedByBridge([newFile, oldFile], BOT, GROUP, 900)).toBe(true)
+  expect(markedByBridge([newFile, oldFile], BOT, GROUP, 901)).toBe(true)
+  expect(markedByBridge([newFile, oldFile], BOT, GROUP, 902)).toBe(false)
+  // A name that is missing marks nothing; the other name still decides.
+  expect(markedByBridge([join(dir, 'absent.ndjson'), oldFile], BOT, GROUP, 900)).toBe(true)
+  rmSync(dir, { recursive: true, force: true })
 })
 
 // --- fourth build: the latest fleet post is read from received lines too (item 1) ---

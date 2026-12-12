@@ -24,7 +24,7 @@
  * not a signal (the brief's ruling 2).
  *
  * THE LOG. One JSON line per signal post this bridge sees in a group, in
- * breakdown-signals.jsonl beside the post log. `target` says whether this bridge
+ * breakdown-signals.ndjson beside the post log. `target` says whether this bridge
  * is the target; a non-target bridge writes its line too, so the 12-18 reading
  * can see which bridges heard the post.
  */
@@ -140,7 +140,7 @@ export type BreakdownDeps = {
   isMonty: (fromId: string) => boolean
   /** promise-store's runner: spawnOutput in production. */
   run: OutputRunner
-  /** One line for breakdown-signals.jsonl. */
+  /** One line for breakdown-signals.ndjson. */
   log: (entry: Record<string, unknown>) => void
   stderr?: (line: string) => void
 }
@@ -542,8 +542,20 @@ export function readTeeSet(dir: string): TeeSet {
   return { files, unread }
 }
 
-/** The file beside the post log: breakdown-signals.jsonl. */
-export const BREAKDOWN_LOG = join(TEE_DIR, 'breakdown-signals.jsonl')
+/**
+ * The file beside the post log: breakdown-signals.ndjson. Its name says it is not a
+ * post log (BRIEF-signal-log-is-not-a-post-log-2026-12-12, part B, item 1).
+ */
+export const BREAKDOWN_LOG = join(TEE_DIR, 'breakdown-signals.ndjson')
+
+/**
+ * The name the log had before the rename. Read for the ⚡ marks until its lines are
+ * joined into BREAKDOWN_LOG and the file is removed; never written again.
+ */
+export const BREAKDOWN_LOG_BEFORE_RENAME = join(TEE_DIR, 'breakdown-signals.jsonl')
+
+/** The files a mark is read from: the current name, then the name before the rename. */
+export const BREAKDOWN_LOGS: readonly string[] = [BREAKDOWN_LOG, BREAKDOWN_LOG_BEFORE_RENAME]
 
 /** One line appended to the breakdown log. A failed write is one stderr line and never touches the post. */
 export function appendBreakdownLog(entry: Record<string, unknown>, stderr: (s: string) => void = s => process.stderr.write(s)): void {
@@ -558,26 +570,29 @@ export function appendBreakdownLog(entry: Record<string, unknown>, stderr: (s: s
 /**
  * Is this message one this bridge marked with a breakdown signal? Its own lines in
  * the breakdown log say so: this bot wrote them, with target and delivered both
- * true, for this chat and message. Read from the file at each call, so a restart
- * forgets nothing. A file that cannot be read marks nothing, so the caller sends
- * the reaction as it was given (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12,
- * second build, item 3).
+ * true, for this chat and message. Read from the files at each call, so a restart
+ * forgets nothing. Each file is read on its own: one that cannot be read marks
+ * nothing, and the others still decide, so the caller sends the reaction as it was
+ * given only when no file marks it (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12,
+ * second build, item 3; fourth build, item 2).
  */
-export function markedByBridge(file: string, bot: string, chat_id: string, message_id: number): boolean {
+export function markedByBridge(files: string | readonly string[], bot: string, chat_id: string, message_id: number): boolean {
   if (bot === '') return false
-  let text: string
-  try {
-    text = readFileSync(file, 'utf8')
-  } catch {
-    return false
-  }
-  for (const line of text.split('\n')) {
-    if (!line) continue
-    let e: Record<string, unknown>
-    try { e = JSON.parse(line) as Record<string, unknown> } catch { continue }
-    if (e.target === true && e.delivered === true
-      && typeof e.bot === 'string' && e.bot.toLowerCase() === bot.toLowerCase()
-      && String(e.chat_id) === String(chat_id) && e.message_id === message_id) return true
+  for (const file of typeof files === 'string' ? [files] : files) {
+    let text: string
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch {
+      continue
+    }
+    for (const line of text.split('\n')) {
+      if (!line) continue
+      let e: Record<string, unknown>
+      try { e = JSON.parse(line) as Record<string, unknown> } catch { continue }
+      if (e.target === true && e.delivered === true
+        && typeof e.bot === 'string' && e.bot.toLowerCase() === bot.toLowerCase()
+        && String(e.chat_id) === String(chat_id) && e.message_id === message_id) return true
+    }
   }
   return false
 }

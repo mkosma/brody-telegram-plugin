@@ -62,7 +62,7 @@ import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, r
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
-import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOG, type BreakdownDeps } from './breakdown-signal.ts'
+import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
 import { createBreakdownKick, kickingTee, startWatchRun, watchOpenIn, WATCH_AGENT, WATCH_BIN, WATCH_FILE } from './breakdown-kick.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
@@ -828,7 +828,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         )
       }
       case 'react':
-        return await runReact({ api: bot.api, assertAllowedChat, marked: (chat_id, message_id) => markedByBridge(BREAKDOWN_LOG, botUsername, chat_id, message_id) }, args)
+        return await runReact({ api: bot.api, assertAllowedChat, marked: (chat_id, message_id) => markedByBridge(BREAKDOWN_LOGS, botUsername, chat_id, message_id) }, args)
       case 'download_attachment': {
         const file_id = args.file_id as string
         const file = await bot.api.getFile(file_id)
