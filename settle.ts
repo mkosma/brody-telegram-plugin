@@ -220,8 +220,8 @@ export const hasTapped = (k: Keyboard): boolean =>
   buttonsOf(k).some(b => (typeof b.text === 'string' && b.text.startsWith(CHECK))
     || (typeof b.callback_data === 'string' && isFrozen(splitSeparate(b.callback_data).data)))
 
-/** A wait is open until it has a disposition. `deferred` is a not-now, and still open. */
-export const isOpen = (w: WaitRow): boolean => !w.disposition || w.disposition === 'deferred'
+/** A wait is open until it has a disposition. A `deferred` is a not-now: it is closed, and huddle opens a new wait for the same link. */
+export const isOpen = (w: WaitRow): boolean => !w.disposition
 const isSettledWord = (w: WaitRow): boolean => w.disposition === 'kept' || w.disposition === 'declined'
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN)
 
@@ -378,7 +378,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   // An ask is settled when every wait that names it is closed kept or declined.
   const settled = (url: string) => {
     const k = keyOf(url)
-    const named = waits.filter(w => keyOf(w.link) === k || keyOf(w.yes_link) === k)
+    const named = waits.filter(w => w.disposition !== 'deferred' && (keyOf(w.link) === k || keyOf(w.yes_link) === k))
     return named.length > 0 && named.every(isSettledWord)
   }
   const plans: Plan[] = []

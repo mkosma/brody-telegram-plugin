@@ -545,3 +545,25 @@ test('a wait opened after its pointing post was sent still strikes the post, whi
   await sweepSettled(r.deps)
   expect(r.edits.find(e => e.message_id === 9800)?.text).toBe(`Pending ${ASK_LINK}${SUFFIX}`)
 })
+
+// --- a not-now is closed, not open ----------------------------------------------------
+
+test('a not-now, reopened by huddle with the same link, and then kept: the deferred row does not hold the ask open', async () => {
+  const deferred = closed('W1', 'deferred', { disposed_at: '2026-12-12T23:02:00Z' })
+  const reopened = closed('W2', 'kept', { link: ASK_LINK, given_at: '2026-12-12T23:03:00Z', disposed_at: '2026-12-12T23:05:00Z' })
+  const r = rig({ waits: [deferred, reopened], lines: [askingPost()] })
+  await sweepSettled(r.deps)
+  expect(r.logged.map(l => l.wait)).toEqual(['W1', 'W2'])
+  expect(r.edits.map(e => e.message_id)).toEqual([ASK])
+  expect(r.edits[0].text).toBe('✓ Answered 5:05p\nShould we ship the deck?')
+})
+
+test('a deferred row beside the kept row for the same ask does not hold a pointing post\'s buttons', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}`, keyboard: [[{ text: 'Open', callback_data: 'omf:abc' }]] })
+  const r = rig({
+    waits: [closed('W1', 'deferred', { disposed_at: '2026-12-12T23:02:00Z' }), closed('W2', 'kept', { disposed_at: '2026-12-12T23:05:00Z' })],
+    lines: [askingPost(), point],
+  })
+  await sweepSettled(r.deps)
+  expect(r.edits.find(e => e.message_id === 9800)!.other.reply_markup).toEqual({ inline_keyboard: [] })
+})
