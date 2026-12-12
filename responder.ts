@@ -132,6 +132,8 @@ export function accessReader(deps: { run: OutputRunner; path: string; timeoutMs?
       r = { rc: 127, stdout: '', stderr: String(e) }
     }
     if (r.rc !== 0) return { ok: false, why: r.rc === 124 ? 'timed out' : `cat exited ${r.rc}: ${r.stderr.trim().split('\n')[0] ?? ''}` }
+    // A file cut at the bound is not read as the whole file, even where a prefix would parse.
+    if (r.truncated) return { ok: false, why: 'the file is over 1 MB' }
     try {
       const parsed = JSON.parse(r.stdout) as { groups?: unknown }
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, why: 'it is not a JSON object' }
@@ -229,6 +231,7 @@ export function ownersReader(deps: { run: OutputRunner; file: string; checkout: 
     }
     if (r.rc === OWNERS_ABSENT_RC) return { ok: true, record: NO_OWNERS }
     if (r.rc !== 0) return { ok: false, why: r.rc === 124 ? 'timed out' : `read exited ${r.rc}: ${r.stderr.trim().split('\n')[0] ?? ''}` }
+    if (r.truncated) return { ok: false, why: 'the owners file is over 1 MB' }
     return parseOwners(r.stdout)
   }
   return oneAtATime(readOnce)

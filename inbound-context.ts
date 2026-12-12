@@ -100,6 +100,7 @@ export async function inboundContext(deps: ContextDeps, post: ContextPost): Prom
   if (!r) return unknown('did not return')
   if (r.rc === 124) return unknown(`timed out at ${bound}ms`)
   if (r.rc !== 0) return unknown(`exited ${r.rc}`)
+  if (r.truncated) return unknown('output over the read bound')
   const stamp = parseContext(r.stdout)
   if (Object.keys(stamp).length === 0) return unknown('printed no key=value line')
   return stamp

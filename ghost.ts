@@ -205,14 +205,18 @@ export function topicTitle(deps: Pick<GhostDeps, 'title' | 'pageTopicNames'>, ch
 
 async function findPost(deps: GhostDeps, chat_id: string, message_id: number): Promise<FoundPost> {
   const since = new Date((deps.now ?? (() => new Date()))().getTime() - GHOST_LOOKBACK_MS).toISOString()
-  let r: { rc: number; stdout: string; stderr: string }
+  let r: { rc: number; stdout: string; stderr: string; truncated?: boolean }
   try {
     r = await deps.read([deps.tailBin ?? TAIL_FLEET_POSTS_BIN, '--json', '--since', since], PEER_READ_TIMEOUT_MS, GHOST_READ_MAX_CHARS)
   } catch (e) {
     r = { rc: 127, stdout: '', stderr: String(e) }
   }
   const post = describePost(parsePeerRecords(r.stdout) as Rec[], chat_id, message_id, deps.allowFrom())
-  if (!post.found && r.rc !== 0) {
+  if (!post.found && r.truncated) {
+    // A log cut at the bound may hold the post past the cut: that is not "not found".
+    post.unreadable = 'post log over the read bound'
+    deps.stderr('ghost: post log read was over its bound; the post may be past the cut\n')
+  } else if (!post.found && r.rc !== 0) {
     post.unreadable = `post log unreadable, rc=${r.rc}`
     deps.stderr(`ghost: post log unreadable (rc=${r.rc}): ${r.stderr.trim().split('\n').pop() ?? ''}\n`)
   }

@@ -362,8 +362,12 @@ export async function pollPeerPosts(deps: PeerDeps): Promise<PeerOutcome[] | und
   }
   if (unreadable) stderr('telegram channel: post log reads again\n')
   unreadable = false
+  // A log read cut at the bound is read as far as it goes, and the cursor is held:
+  // the posts past the cut are read by a later round, not skipped. A post read
+  // twice is delivered once (SeenPosts).
+  if (r.truncated) stderr('telegram channel: peer posts: the post log read was over its bound; the cursor is held\n')
   const outcomes = deliverPeerPosts(deps, parsePeerRecords(r.stdout))
-  deps.seen.cursor = started
+  if (!r.truncated) deps.seen.cursor = started
   deps.seen.save()
   return outcomes
 }

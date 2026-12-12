@@ -30,7 +30,7 @@ const RECORDS = [
 
 type Call = { argv: string[]; stdin?: string }
 
-function rig(agent: string, opts: { sendRc?: number[]; readRc?: number; records?: object[]; titles?: Record<string, string> } = {}) {
+function rig(agent: string, opts: { sendRc?: number[]; readRc?: number; readTruncated?: boolean; records?: object[]; titles?: Record<string, string> } = {}) {
   const sends: Call[] = []
   const reads: Call[] = []
   const logs: Record<string, unknown>[] = []
@@ -39,7 +39,7 @@ function rig(agent: string, opts: { sendRc?: number[]; readRc?: number; records?
   const topics: Topics = { chat_id: GROUP, owner: 'Page', threads: { alerts_resolution: 1879 } }
   const deps: GhostDeps = {
     run: async (argv, stdin) => { sends.push({ argv, stdin }); return { rc: rcs.length ? rcs.shift()! : 0, stdout: '', stderr: 'refused' } },
-    read: async argv => { reads.push({ argv }); return { rc: opts.readRc ?? 0, stdout: (opts.records ?? RECORDS).map(r => JSON.stringify(r)).join('\n') + '\n', stderr: 'mini: UNREADABLE' } },
+    read: async argv => { reads.push({ argv }); return { rc: opts.readRc ?? 0, stdout: (opts.records ?? RECORDS).map(r => JSON.stringify(r)).join('\n') + '\n', stderr: 'mini: UNREADABLE', truncated: opts.readTruncated ?? false } },
     agent,
     allowFrom: () => [MONTY],
     topics: () => topics,
@@ -57,6 +57,13 @@ function rig(agent: string, opts: { sendRc?: number[]; readRc?: number; records?
 }
 
 const flag = (argv: string[], name: string) => argv[argv.indexOf(name) + 1]
+
+test('ghost: a post log read cut at its bound says the post may be past the cut, not that it is not found', async () => {
+  const r = rig('Page', { readTruncated: true, records: [] })
+  await r.ghost()
+  expect(r.errs.some(e => e.includes('post log read was over its bound'))).toBe(true)
+  expect(r.errs.some(e => e.includes('post log unreadable'))).toBe(false)
+})
 
 test('ghost: a 👻 on a Vera-bot message reaches Page\'s bridge alone and makes one dispatch to Page with the link, whose it is and the text', async () => {
   const rigs = FLEET.map(agent => ({ agent, r: rig(agent) }))
