@@ -9,7 +9,7 @@ import { join } from 'path'
 import { repliesToTopicRoot } from './group-gate.ts'
 import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
 import { mkdirSync } from 'fs'
-import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, markedByBridge, ROW_READ_MS, ROW_LIST_MAX_CHARS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
+import { breakdownSignal, breakdownLine, agentOfBot, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, markedByBridge, ROW_READ_MS, ROW_LIST_MAX_CHARS, RESPONDER_WAIT_MS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
 import { appendFileSync } from 'fs'
 import { runReact } from './outbound.ts'
 
@@ -783,12 +783,91 @@ test('corrections: "incomplete" with no "your" or "feel" before it, or five word
   expect(signalsIn('Your list of the open words is the one that is incomplete now.')).toEqual([])
 })
 
-// --- third build, item 1: rule (b) names no bot he replies to ---
+// --- third build: rule (b) names no bot he replies to (item 1); rule (c) names the responder (item 4) ---
+
+const PAGE_LOG: TeeFile = { bot: 'MK_PageBot', lines: [
+  { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'Page: status', ts: ago(0.5) },
+] }
+/** Brody's own older post in topic 38: not the latest. */
+const BRODY_OLDER: TeeLine[] = [
+  { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 9, text: 'The row is closed.', ts: ago(30) },
+]
+/** This host's bridges, each as the bridge named by `bot` and `agent` sees them, over the same harness clock. */
+function asBridge(h: ReturnType<typeof harness>, bot: string, agent: string, files: TeeFile[]): BreakdownDeps {
+  return { ...h.deps, bot: () => bot, agent, readTees: () => ({ files, unread: [] }) }
+}
 
 test('rule (b): a post that replies to another bot is not rule (b), though this bot\'s own post is the latest (item 1, msg 9570)', async () => {
   const { deps, logs } = harness({ tee: OWN_LAST })
   expect(await breakdownSignal(deps, post({ reply_to_id: 9, reply_to_from: 'MK_MayaBot' }))).toBeUndefined()
   expect(logs[0]).toMatchObject({ target: false, rule: null, top_own: true })
+})
+
+test('rule (c): the responder is marked when the latest post is another bot\'s and his post is untagged (item 4, msg 9614)', async () => {
+  const h = harness({ tee: BRODY_OLDER })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: BRODY_OLDER }, PAGE_LOG])
+  const mark = await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Brody') }))
+  expect(h.logs[0]).toMatchObject({ target: true, rule: 'c', delivered: true, breakdown_of: 11, top_bot: 'MK_PageBot', responder: 'Brody', top_own: false })
+  expect(mark?.breakdown_of).toBe('11')
+  expect(mark?.breakdown_line).toContain("Monty's post may mark a breakdown in this topic, which is yours to answer. The latest post before his was Page's.")
+})
+
+test('rule (c): a responder listed among several agents marks each of them; another agent alone does not', async () => {
+  const h = harness({ tee: BRODY_OLDER })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: BRODY_OLDER }, PAGE_LOG])
+  expect(await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Maya,Brody') }))).toBeDefined()
+  expect(await breakdownSignal(deps, post({ message_id: 13, responder: Promise.resolve('Page') }))).toBeUndefined()
+  expect(h.logs[1]).toMatchObject({ target: false, rule: null, responder: 'Page' })
+})
+
+test('rule (c): Page\'s bridge, not open in the topic, logs its own undelivered rule (b) line (msg 9614)', async () => {
+  const h = harness()
+  const deps = asBridge(h, 'MK_PageBot', 'Page', [PAGE_LOG, { bot: BOT, lines: BRODY_OLDER }])
+  expect(await breakdownSignal(deps, post({ message_id: 13, delivered: false, responder: Promise.resolve('Brody') }))).toBeUndefined()
+  expect(h.logs[0]).toMatchObject({ target: true, rule: 'b', delivered: false, row_reason: 'not-delivered', breakdown_of: 11 })
+})
+
+test('rule (c): an undelivered post is no rule (c), and the responder is not waited for', async () => {
+  const h = harness({ tee: BRODY_OLDER })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: BRODY_OLDER }, PAGE_LOG])
+  expect(await breakdownSignal(deps, post({ message_id: 13, delivered: false, responder: Promise.resolve('Brody') }))).toBeUndefined()
+  expect(h.logs[0]).toMatchObject({ target: false, rule: null, responder: null })
+})
+
+test('rule (c): a responder not known within the bound is no rule (c), and the post is not held', async () => {
+  const h = harness({ tee: BRODY_OLDER })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: BRODY_OLDER }, PAGE_LOG])
+  const started = Date.now()
+  expect(await breakdownSignal(deps, post({ message_id: 13, responder: new Promise<string | undefined>(() => {}) }))).toBeUndefined()
+  expect(Date.now() - started).toBeLessThan(RESPONDER_WAIT_MS + 1000)
+  expect(h.logs[0]).toMatchObject({ target: false, rule: null, responder: null })
+}, 10_000)
+
+test('rule (c): the latest fleet post 13 hours old is not a target; 11 hours is', async () => {
+  const at = (h: number): TeeFile => ({ bot: 'MK_PageBot', lines: [{ dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'Page: status', ts: ago(h) }] })
+  const old = harness({ tee: BRODY_OLDER })
+  expect(await breakdownSignal(asBridge(old, BOT, 'Brody', [{ bot: BOT, lines: BRODY_OLDER }, at(13)]), post({ message_id: 13, responder: Promise.resolve('Brody') }))).toBeUndefined()
+  expect(old.logs[0]).toMatchObject({ target: false, rule: null, top_bot: 'MK_PageBot', top_fleet_age_s: 13 * 3600 })
+  const young = harness({ tee: BRODY_OLDER })
+  expect(await breakdownSignal(asBridge(young, BOT, 'Brody', [{ bot: BOT, lines: BRODY_OLDER }, at(11)]), post({ message_id: 13, responder: Promise.resolve('Brody') }))).toBeDefined()
+  expect(young.logs[0]).toMatchObject({ target: true, rule: 'c', top_fleet_age_s: 11 * 3600 })
+})
+
+test('rule (c): his post replying to another bot marks neither (b) nor (c) (item 4, msg 9570)', async () => {
+  const h = harness({ tee: OWN_LAST })
+  const deps = asBridge(h, BOT, 'Brody', [{ bot: BOT, lines: OWN_LAST }, PAGE_LOG])
+  expect(await breakdownSignal(deps, post({ message_id: 13, reply_to_id: 8, reply_to_from: 'MK_MayaBot', responder: Promise.resolve('Brody') }))).toBeUndefined()
+  expect(h.logs[0]).toMatchObject({ target: false, rule: null })
+})
+
+test('line: rule (c) names the agent of the latest post, in the declare line and in the emphasis line', () => {
+  expect(breakdownLine({ status: 'found', id: ROW }, 'Brody', false, 'Page')).toBe(
+    `Monty's post may mark a breakdown in this topic, which is yours to answer. The latest post before his was Page's. Your word on this is row ${ROW}. Declare it and restore, or say plainly why this one is not a breakdown.`)
+  expect(breakdownLine({ status: 'found', id: ROW }, 'Brody', true, 'Page')).toContain(
+    "Monty used repeated exclamation marks in this topic, which is yours to answer. The latest post before his was Page's. Read whether")
+  expect(agentOfBot('MK_PageBot')).toBe('Page')
+  expect(agentOfBot('MK_MayaBot')).toBe('Maya')
+  expect(agentOfBot('someone')).toBe('someone')
 })
 
 test('signal hook: onSignal runs once for each signal line, after the line is written; never for no signal', async () => {

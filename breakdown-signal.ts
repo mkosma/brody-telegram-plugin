@@ -57,9 +57,6 @@ export const SWEAR_RE = /\bf+u+c+k\w*|\bshit\w*|\bwtf\b|\bdamn\w*|\bgoddam\w*|\b
  */
 export const EMPHASIS_RE = /!{2,}/
 
-/** Telegram bot usernames end in "bot", so a reply to one of those is a reply to a bot. */
-const BOT_NAME_RE = /bot$/i
-
 /** Quoted text is not Monty speaking to the agent: a phrase inside quotes is no signal. */
 const QUOTED_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g
 
@@ -113,6 +110,12 @@ export type BreakdownInput = {
   reply_to_from?: string
   /** The gate delivers this post to this bridge. */
   delivered: boolean
+  /**
+   * The responder of this post (responder.ts), as the bridge works it out, or
+   * undefined when it cannot. Waited for with a bound, and only when rule (c)
+   * could apply.
+   */
+  responder?: Promise<string | undefined>
 }
 
 export type BreakdownDeps = {
@@ -143,6 +146,30 @@ export type BreakdownMark = {
   breakdown_signal: string
   breakdown_of: string
   breakdown_line: string
+}
+
+/** The longest the bridge waits for the responder of a post before it says there is none. */
+export const RESPONDER_WAIT_MS = 2_000
+
+/** Telegram bot usernames end in "bot", so a reply to one of those is a reply to a bot. */
+const BOT_NAME_RE = /bot$/i
+
+/** The agent a bot username names: MK_PageBot is Page. A name without that shape is the name itself. */
+export function agentOfBot(username: string): string {
+  const m = /^MK_(.+)Bot$/i.exec(username)
+  return m ? m[1]! : username
+}
+
+/** The responder once it is known, or undefined when it is not known within RESPONDER_WAIT_MS. */
+async function responderWithin(responder: Promise<string | undefined> | undefined): Promise<string | undefined> {
+  if (!responder) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const bound = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), RESPONDER_WAIT_MS) })
+  try {
+    return await Promise.race([responder.catch(() => undefined), bound])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export type RowRead =
@@ -288,13 +315,22 @@ function rowSentence(row: RowRead, agent: string): string {
  * and says a breakdown only if he is angry at its last post. Otherwise the line
  * declares the breakdown: a swear or a correction is one.
  */
-export function breakdownLine(row: RowRead, agent: string, emphasisOnly = false): string {
+export function breakdownLine(row: RowRead, agent: string, emphasisOnly = false, latestBy?: string): string {
+  // Rule (c): the post is in this topic, which is this agent's to answer, and the breakdown may be in another agent's post.
+  const about = latestBy !== undefined ? `, which is yours to answer. The latest post before his was ${latestBy}'s.` : undefined
   if (emphasisOnly) {
+    if (about !== undefined) {
+      return `Monty used repeated exclamation marks in this topic${about} Read whether he is angry, urgent, or pleased. `
+        + `If he is angry at that latest post, declare the breakdown and restore. ${rowSentence(row, agent)} `
+        + 'If he is not, answer him as you would have, and do not mention breakdowns.'
+    }
     return 'Monty used repeated exclamation marks. Read whether he is angry, urgent, or pleased. '
       + `If he is angry at something in your last post here, declare the breakdown and restore. ${rowSentence(row, agent)} `
       + 'If he is not, answer him as you would have, and do not mention breakdowns.'
   }
-  const head = "Monty's post may mark a breakdown in your last post here."
+  const head = about !== undefined
+    ? `Monty's post may mark a breakdown in this topic${about}`
+    : "Monty's post may mark a breakdown in your last post here."
   const tail = 'Declare it and restore, or say plainly why this one is not a breakdown.'
   return `${head} ${rowSentence(row, agent)} ${tail}`
 }
@@ -344,16 +380,32 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   const topMs = ownTop?.ts ? Date.parse(ownTop.ts) : NaN
   const topAgeS = ownTop && !Number.isNaN(topMs) ? Math.round((now - topMs) / 1000) : null
 
+  // The latest post by any fleet bot before his, and the bot that wrote it: its own line is in that bot's file.
+  const fleetLines = set.files.flatMap(f => priorPosts(f.lines, p.chat_id, thread, p.message_id)
+    .filter(e => e.dir === 'out' && !e.edit).map(e => ({ bot: f.bot, e })))
+  const fleetTop = fleetLines.sort((a, b) => (a.e.message_id ?? 0) - (b.e.message_id ?? 0)).pop()
+  const fleetMs = fleetTop?.e.ts ? Date.parse(fleetTop.e.ts) : NaN
+  const fleetAgeS = fleetTop && !Number.isNaN(fleetMs) ? Math.round((now - fleetMs) / 1000) : null
+
   // Rule (a): his post replies to a message of this bot.
   const byReply = p.reply_to_from != null && bot !== '' && p.reply_to_from.toLowerCase() === bot.toLowerCase()
-  // His post replies to another bot's message: that bot is the one he is speaking to, so rule (b) does not name this bot (brief item 1).
+  // His post replies to another bot's message: that bot is the one he is speaking to, so rules (b) and (c) do not name this bot (brief item 1).
   const repliesToOtherBot = p.reply_to_from != null && BOT_NAME_RE.test(p.reply_to_from)
     && p.reply_to_from.toLowerCase() !== bot.toLowerCase()
   // Rule (b): the latest post before his, from any bridge here, is this bot's own, and at most 12 hours old.
   const byLast = !byReply && !repliesToOtherBot && ownTop !== undefined && topAgeS !== null && now - topMs <= TWELVE_HOURS_MS
-  const target = byReply || byLast
-  const rule = byReply ? 'a' : byLast ? 'b' : null
-  const breakdownOf = byReply ? (p.reply_to_id ?? null) : byLast ? (mostRecent?.message_id ?? null) : null
+  // Rule (c) (brief item 4): this agent answers the post, and the latest fleet post in the topic is another bot's, at most 12 hours old.
+  // The responder is waited for only where rule (c) could apply.
+  const cCould = !byReply && !byLast && !repliesToOtherBot && p.delivered && fleetTop !== undefined
+    && fleetTop.bot.toLowerCase() !== bot.toLowerCase() && fleetAgeS !== null && now - fleetMs <= TWELVE_HOURS_MS
+  const responder = cCould ? await responderWithin(p.responder) : undefined
+  const byResponder = cCould && responder !== undefined && responder.split(',').includes(deps.agent)
+  const target = byReply || byLast || byResponder
+  const rule = byReply ? 'a' : byLast ? 'b' : byResponder ? 'c' : null
+  const breakdownOf = byReply ? (p.reply_to_id ?? null)
+    : byLast ? (mostRecent?.message_id ?? null)
+      : byResponder ? (fleetTop?.e.message_id ?? null) : null
+  const latestBy = byResponder && fleetTop ? agentOfBot(fleetTop.bot) : undefined
 
   const base = {
     ts: new Date().toISOString(),
@@ -370,6 +422,9 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
     top_message_id: mostRecent?.message_id ?? null,
     top_own: ownTop !== undefined,
     top_age_s: topAgeS,
+    top_bot: fleetTop?.bot ?? null,
+    top_fleet_age_s: fleetAgeS,
+    responder: responder ?? null,
     unread_logs: set.unread,
   }
 
@@ -392,7 +447,7 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   return {
     breakdown_signal: signals.join(','),
     breakdown_of: String(breakdownOf),
-    breakdown_line: breakdownLine(row, deps.agent, signals.length === 1 && signals[0] === 'emphasis'),
+    breakdown_line: breakdownLine(row, deps.agent, signals.length === 1 && signals[0] === 'emphasis', latestBy),
   }
 }
 

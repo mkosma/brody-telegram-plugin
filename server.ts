@@ -1777,6 +1777,7 @@ async function handleInbound(
     reply_to_id: topicRoot ? undefined : ctx.message?.reply_to_message?.message_id,
     reply_to_from: topicRoot ? undefined : ctx.message?.reply_to_message?.from?.username,
     delivered: result.action === 'deliver',
+    responder: responding.then(r => r?.responder),
   })
 
   // A bot's group post that Telegram handed us is the gate's to decide, once:
