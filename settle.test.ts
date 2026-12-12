@@ -414,7 +414,7 @@ test('rows are handled oldest first, and a row that must be tried again holds th
   const r = rig({
     waits, lines: [askingPost(), otherAsk],
     edit: async (chat_id, message_id) => {
-      if (message_id === ASK) throw Object.assign(new Error('boom'), { description: 'Internal Server Error' })
+      if (message_id === ASK) throw refused('Internal Server Error', 500)
       return { message_id, text: '', entities: [] }
     },
   })
@@ -677,4 +677,12 @@ test('an edit gives back the preview the post has, and the log keeps the one Tel
   expect(r.edits.find(e => e.message_id === 9800)!.other.link_preview_options).toEqual(off)
   expect(r.edits.find(e => e.message_id === ASK)!.other.link_preview_options).toBeUndefined()
   expect(r.teed.find(t => t.message_id === 9800)).toMatchObject({ link_preview_options: off })
+})
+
+test('no Telegram answer holds the row; a refusal Telegram described, with no code, ends its post', async () => {
+  const network = rig({ waits: [closed('W1', 'kept')], lines: [askingPost()], edit: async () => { throw new TypeError('fetch failed') } })
+  expect((await sweepSettled(network.deps)).status).toBe('retry')
+  const described = rig({ waits: [closed('W1', 'kept')], lines: [askingPost()], edit: async () => { throw Object.assign(new Error('Forbidden'), { description: 'Forbidden: bot is blocked' }) } })
+  expect((await sweepSettled(described.deps)).status).toBe('done')
+  expect(described.logged[0].left).toEqual([{ message_id: ASK, role: 'ask', why: 'Telegram refused the edit: Forbidden: bot is blocked' }])
 })

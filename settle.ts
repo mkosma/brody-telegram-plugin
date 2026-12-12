@@ -533,7 +533,8 @@ function editBlock(post: Post, row: WaitRow, damaged: Set<string>): string | und
 export function retriable(e: unknown): boolean {
   const code = (e as { error_code?: unknown } | undefined)?.error_code
   if (typeof code === 'number') return code === 429 || code >= 500
-  return true
+  // No Telegram answer at all is a network failure, which a later try may pass. A refusal Telegram described, with no code, is not.
+  return (e as { description?: unknown } | undefined)?.description === undefined
 }
 
 function describe(e: unknown): string {
