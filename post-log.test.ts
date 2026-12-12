@@ -51,3 +51,14 @@ test('no markup is an empty keyboard: what Telegram holds after an edit with non
   expect(e.keyboard).toEqual([])
   expect('buttons' in e).toBe(false)
 })
+
+test('link_preview_options is kept from Telegram\'s answer when it gives one, and absent otherwise', () => {
+  const off = { is_disabled: true }
+  const e = outEntry({ chat_id: '-100', message_id: 12, text: 'p', edit: false, rendered: 'p', entities: [], link_preview_options: off })
+  expect(e.link_preview_options).toEqual(off)
+  const none = outEntry({ chat_id: '-100', message_id: 13, text: 'q', edit: false, rendered: 'q' })
+  expect('link_preview_options' in none).toBe(false)
+  // No Telegram text, no record of the preview either: the line says nothing about it.
+  const bare = outEntry({ chat_id: '-100', message_id: 14, text: 'r', edit: false, link_preview_options: off })
+  expect('link_preview_options' in bare).toBe(false)
+})

@@ -279,6 +279,8 @@ type Plan = {
   text: string
   entities: Ent[]
   markup: { inline_keyboard: Keyboard }
+  /** The preview as the post has it, so an edit cannot switch a preview on. Absent when the log has none. */
+  link_preview_options?: unknown
 }
 
 /**
@@ -420,7 +422,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     if (hasSeparate(keyboard)) { left.push({ message_id: post.message_id, role: 'ask', why: 'separate questions: rows_are_separate_questions' }); continue }
     if (hasTapped(keyboard)) { left.push({ message_id: post.message_id, role: 'ask', why: 'already marked by a tap' }); continue }
     const built = rebuild(String(post.latest.rendered), entitiesOf(post), [{ at: 0, text: `${word}\n` }], [])
-    plans.push({ chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'ask', text: built.text, entities: built.entities, markup: { inline_keyboard: [] } })
+    plans.push({ chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'ask', text: built.text, entities: built.entities, markup: { inline_keyboard: [] }, link_preview_options: post.latest.link_preview_options })
   }
 
   // 2. The pointing posts: this bot's, sent since the wait was opened, carrying a link to the ask.
@@ -464,6 +466,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
       chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'pointing',
       text: built.text, entities: built.entities,
       markup: allSettled ? { inline_keyboard: [] } : restoreMarkup(keyboard),
+      link_preview_options: post.latest.link_preview_options,
     })
   }
 
@@ -475,7 +478,9 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     }
     let answer: unknown
     try {
-      answer = await deps.edit(plan.chat_id, plan.message_id, plan.text, { entities: plan.entities, reply_markup: plan.markup })
+      const other: Record<string, unknown> = { entities: plan.entities, reply_markup: plan.markup }
+      if (plan.link_preview_options !== undefined) other.link_preview_options = plan.link_preview_options
+      answer = await deps.edit(plan.chat_id, plan.message_id, plan.text, other)
     } catch (e) {
       const why = describe(e)
       if (/message is not modified/i.test(why)) { already.push({ message_id: plan.message_id, role: plan.role, why: 'Telegram: not modified' }); continue }
@@ -488,13 +493,14 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     }
     edited.push({ message_id: plan.message_id, role: plan.role })
     // The record holds the post as Telegram now has it, from its answer to the edit.
-    const a = answer && typeof answer === 'object' ? answer as { text?: unknown; entities?: unknown } : undefined
+    const a = answer && typeof answer === 'object' ? answer as { text?: unknown; entities?: unknown; link_preview_options?: unknown } : undefined
     if (deps.tee && typeof a?.text === 'string') {
       deps.tee({
         ...outEntry({
           chat_id: plan.chat_id, thread_id: plan.thread_id ?? undefined, message_id: plan.message_id,
           text: a.text, edit: true, reply_markup: plan.markup,
           rendered: a.text, entities: Array.isArray(a.entities) ? a.entities as unknown[] : [],
+          link_preview_options: a.link_preview_options,
         }),
         settled_by: row.id,
       })

@@ -431,7 +431,7 @@ export type ReplyAccess = {
   chunkMode?: 'length' | 'newline'
 }
 
-type Sent = { message_id: number; text?: string; entities?: Array<{ type: string; offset: number; length: number }> }
+type Sent = { message_id: number; text?: string; entities?: Array<{ type: string; offset: number; length: number }>; link_preview_options?: unknown }
 
 /** The message Telegram gives back from an edit: its text and entities as they now stand. */
 type Edited = { message_id: number; message_thread_id?: number; reply_to_message?: { message_id: number }; text?: string; entities?: Sent['entities'] }
@@ -495,6 +495,8 @@ type SentPost = {
   rendered?: string
   reply_to?: number
   entities?: Sent['entities']
+  /** Telegram's link_preview_options from the same answer, when it gives them. */
+  link_preview_options?: unknown
   file?: boolean
   /** The keyboard this chunk was sent with: the first chunk only. The post log keeps its buttons. */
   reply_markup?: unknown
@@ -629,6 +631,7 @@ export async function runReply(
           text: chunks[i],
           rendered: sent.text,
           entities: sent.entities,
+          link_preview_options: sent.link_preview_options,
           ...(shouldReplyTo ? { reply_to } : {}),
           ...(chunkKeyboard ? { reply_markup: chunkKeyboard } : {}),
         })
@@ -672,7 +675,7 @@ export async function runReply(
     if (isGroupChatId(chat_id)) {
       const entries = posts.map(p => outEntry({
         chat_id, thread_id: message_thread_id, message_id: p.message_id, reply_to: p.reply_to, text: p.text, edit: false,
-        reply_markup: p.reply_markup, rendered: p.rendered, entities: p.entities,
+        reply_markup: p.reply_markup, rendered: p.rendered, entities: p.entities, link_preview_options: p.link_preview_options,
       }))
       const writeAll = () => { for (const e of entries) safeTee(deps.tee, e) }
       // Relay only a reply that went out whole, and only its text.
@@ -769,6 +772,7 @@ export async function runEditMessage(
       edit: true,
       rendered: msg?.text,
       entities: msg?.entities,
+      link_preview_options: msg?.link_preview_options,
     }))
   }
   return { content: [{ type: 'text', text: `edited (id: ${id})` }] }

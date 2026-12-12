@@ -95,8 +95,8 @@ function rig(o: RigOpts = {}): Rig {
     },
     edit: o.edit ?? (async (chat_id, message_id, text, other) => {
       edits.push({ chat_id, message_id, text, other })
-      // Telegram answers an edit with the message as it now stands.
-      return { message_id, text, entities: (other.entities as Ent[]) ?? [] }
+      // Telegram answers an edit with the message as it now stands, its preview included once it is changed.
+      return { message_id, text, entities: (other.entities as Ent[]) ?? [], ...(other.link_preview_options ? { link_preview_options: other.link_preview_options } : {}) }
     }),
     zone: async () => 'America/Chicago',
     store: {
@@ -664,4 +664,17 @@ test('a post whose line did not parse is left alone and counted, so an agent\'s 
     { message_id: 9800, role: 'pointing', why: 'a line of its log did not parse: left alone' },
   ])
   expect(r.state.value?.cursor).toBe('2026-12-12T23:05:00.000Z')
+})
+
+// --- the preview an edit gives back ---------------------------------------------------
+
+test('an edit gives back the preview the post has, and the log keeps the one Telegram answers with', async () => {
+  const off = { is_disabled: true }
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}` })
+  ;(point as Line).link_preview_options = off
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  expect(r.edits.find(e => e.message_id === 9800)!.other.link_preview_options).toEqual(off)
+  expect(r.edits.find(e => e.message_id === ASK)!.other.link_preview_options).toBeUndefined()
+  expect(r.teed.find(t => t.message_id === 9800)).toMatchObject({ link_preview_options: off })
 })

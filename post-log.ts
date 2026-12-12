@@ -170,6 +170,8 @@ export function outEntry(p: {
   rendered?: string
   /** Telegram's entities for `rendered`; [] when there are none. */
   entities?: unknown[]
+  /** Telegram's link_preview_options for the message, when its answer gives them: set only when the preview was changed. */
+  link_preview_options?: unknown
 }): Record<string, unknown> {
   const buttons = teeButtons(p.reply_markup)
   return {
@@ -184,6 +186,7 @@ export function outEntry(p: {
     ...(buttons ? { buttons } : {}),
     keyboard: teeKeyboard(p.reply_markup),
     ...(p.rendered !== undefined ? { rendered: p.rendered, entities: p.entities ?? [] } : {}),
+    ...(p.rendered !== undefined && p.link_preview_options !== undefined ? { link_preview_options: p.link_preview_options } : {}),
   }
 }
 

@@ -1005,7 +1005,7 @@ const omfTapDeps: OmfTapDeps = {
   run: spawnRunner,
   send: async (chat_id, text, thread_id) => {
     const sent = await bot.api.sendMessage(chat_id, text, { ...(thread_id != null ? { message_thread_id: thread_id } : {}), ...exempt('tap-answer') })
-    if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities }))
+    if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   },
   stderr: s => process.stderr.write(s),
 }
@@ -1048,7 +1048,7 @@ function logGroupEdit(
   safeTee(tee, outEntry({
     chat_id, thread_id: msg.message_thread_id ?? undefined, message_id: msg.message_id,
     text: a?.text ?? msg.text ?? '', edit: true, reply_markup: markup,
-    rendered: a?.text, entities: a?.entities,
+    rendered: a?.text, entities: a?.entities, link_preview_options: a?.link_preview_options,
   }))
 }
 
@@ -1064,7 +1064,7 @@ const alertSend = async (chat_id: string, text: string, opts: SendOpts) => {
     ...(entities ? { entities, link_preview_options: { is_disabled: true } } : {}),
     ...exempt('tap-answer'),
   })
-  if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false, rendered: sent.text, entities: sent.entities }))
+  if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   return sent
 }
 const alertTapDeps: AlertTapDeps = {
@@ -1615,7 +1615,7 @@ function commandDeps(ctx: Context, text: string): CommandDeps<Access> {
     saveAccess,
     answer: async (chat_id, answer, thread_id) => {
       const sent = await bot.api.sendMessage(chat_id, answer, thread_id != null ? { message_thread_id: thread_id } : {})
-      safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text: answer, edit: false, rendered: sent.text, entities: sent.entities }))
+      safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text: answer, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
     },
     notify: (verb, key) => {
       const threadId = ctx.message?.message_thread_id
@@ -1656,7 +1656,7 @@ const mdDeps: MdDeps = {
       ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   },
   postFile: async (chat_id, path, filename, caption, thread_id, reply_to) => {
     const sent = await bot.api.sendDocument(chat_id, new InputFile(path, filename), {
@@ -1689,7 +1689,7 @@ const huddleDeps: HuddleDeps = {
       ...(markdown ? { parse_mode: 'MarkdownV2' as const } : {}),
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
     return sent.message_id
   },
 }
