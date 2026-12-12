@@ -393,18 +393,12 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   const left: Array<Record<string, unknown>> = []
   const already: Array<Record<string, unknown>> = []
 
-  let time: string
-  try {
-    time = fleetTime(row.disposed_at!, await c.zone())
-  } catch (e) {
-    log({ status: 'retry', why: `the zone could not be read: ${e}` })
-    return 'retry'
-  }
-  const word = settleWord(row.disposition, time)!
-
   const plans: Plan[] = []
 
+  // Which posts this row writes is decided from the log alone. The zone is asked only when one of them is written,
+  // so a closed wait that touches no post of this bot's costs no call.
   // 1. The asking post: marked at the top, untapped buttons removed.
+  const asks: Post[] = []
   for (const post of askPosts.values()) {
     const others = waits.filter(w => w.id !== row.id && isOpen(w) && (linkNames(w.link, post.chat_id, post.message_id) || linkNames(w.yes_link, post.chat_id, post.message_id)))
     if (others.length > 0) {
@@ -420,8 +414,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     const keyboard = keyboardOf(post)
     if (hasSeparate(keyboard)) { left.push({ message_id: post.message_id, role: 'ask', why: 'separate questions: rows_are_separate_questions' }); continue }
     if (hasTapped(keyboard)) { left.push({ message_id: post.message_id, role: 'ask', why: 'already marked by a tap' }); continue }
-    const built = rebuild(String(post.latest.rendered), entitiesOf(post), [{ at: 0, text: `${word}\n` }], [])
-    plans.push({ chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'ask', text: built.text, entities: built.entities, markup: { inline_keyboard: [] }, link_preview_options: post.latest.link_preview_options })
+    asks.push(post)
   }
 
   // 2. The pointing posts: this bot's, sent since the wait was opened, carrying a link to the ask.
@@ -429,6 +422,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   // post may be another bot's, so this runs whether or not this bot holds the ask.
   const askChats = new Set(askUrls.map(u => parseLink(u)!.chat_id))
   const sentAfterAsk = (post: Post, u: string) => post.message_id > parseLink(u)!.message_id
+  const points: Array<{ post: Post; rendered: string; ents: Ent[]; ranges: Array<{ start: number; end: number }> }> = []
   for (const post of index.values()) {
     if (!askChats.has(post.chat_id) || askPosts.has(messageKey(post.chat_id, post.message_id))) continue
     const rendered = post.latest.rendered
@@ -442,22 +436,40 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     if (own.length === 0) continue
     const why = editBlock(post, row, damaged)
     if (why) { left.push({ message_id: post.message_id, role: 'pointing', why }); continue }
-    const ranges = own.flatMap(u => linkRanges(rendered, ents, u))
+    // Its keyboard could not be given back if it has a copy button, so it is left alone whatever is settled.
+    if (hasCopy(keyboardOf(post))) {
+      left.push({ message_id: post.message_id, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
+      continue
+    }
+    points.push({ post, rendered, ents, ranges: own.flatMap(u => linkRanges(rendered, ents, u)) })
+  }
+
+  // The words, from his local time. Read once, and only when a post is to be written.
+  let word = ''
+  if (asks.length > 0 || points.length > 0) {
+    try {
+      word = settleWord(row.disposition, fleetTime(row.disposed_at!, await c.zone()))!
+    } catch (e) {
+      log({ status: 'retry', why: `the zone could not be read: ${e}` })
+      return 'retry'
+    }
+  }
+
+  // The plans: the asking posts, then the pointing posts, each built from the log's text and entities.
+  for (const post of asks) {
+    const built = rebuild(String(post.latest.rendered), entitiesOf(post), [{ at: 0, text: `${word}\n` }], [])
+    plans.push({ chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'ask', text: built.text, entities: built.entities, markup: { inline_keyboard: [] }, link_preview_options: post.latest.link_preview_options })
+  }
+  for (const { post, rendered, ents, ranges } of points) {
     const needs = lineSpans(rendered)
       .filter(s => ranges.some(r => r.start < s.end && r.end > s.start))
       .filter(s => !rendered.slice(s.start, s.end).endsWith(` ${word}`))
     if (needs.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
-    // Its keyboard could not be given back if it has a copy button, so it is left alone whatever is settled.
-    const keyboard = keyboardOf(post)
-    if (hasCopy(keyboard)) {
-      left.push({ message_id: post.message_id, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
-      continue
-    }
     const built = rebuild(rendered, ents, needs.map(s => ({ at: s.end, text: ` ${word}` })), needs.map(s => ({ start: s.start, end: s.end })))
     plans.push({
       chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'pointing',
       text: built.text, entities: built.entities,
-      markup: restoreMarkup(keyboard),
+      markup: restoreMarkup(keyboardOf(post)),
       link_preview_options: post.latest.link_preview_options,
     })
   }

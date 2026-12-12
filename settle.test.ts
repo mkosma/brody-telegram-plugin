@@ -325,6 +325,24 @@ test('a pointing post with its own Yes and No and a copy button is left alone wh
   expect(r.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
 })
 
+test('a closed wait that touches no post of this bot\'s asks no zone; one that writes a post asks it once', async () => {
+  let zoneCalls = 0
+  const zone = async () => { zoneCalls++; return 'America/Chicago' }
+  const quiet = rig({ waits: [closed('W1', 'kept', { link: 'https://t.me/c/4286764447/1/1' })], lines: [askingPost(), out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: 'Nothing here', keyboard: [] })] })
+  quiet.deps.zone = zone
+  await sweepSettled(quiet.deps)
+  expect(zoneCalls).toBe(0)
+  expect(quiet.edits).toEqual([])
+  expect(quiet.logged[0]).toMatchObject({ status: 'done', edited: [] })
+
+  zoneCalls = 0
+  const writing = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `See ${ASK_LINK}`, keyboard: [] })] })
+  writing.deps.zone = zone
+  await sweepSettled(writing.deps)
+  expect(zoneCalls).toBe(1)
+  expect(writing.edits.map(e => e.message_id)).toEqual([ASK, 9800])
+})
+
 test('an agent who edited a post after the answer has the last word: the sweep does not touch it', async () => {
   const agent = out(ASK, { ts: '2026-12-12T23:20:00.000Z', rendered: 'Should we ship the deck? (edited)', keyboard: [] })
   const r = rig({ waits: [closed('W1', 'kept')], lines: [agent] })
