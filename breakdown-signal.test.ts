@@ -756,3 +756,29 @@ test('instructions: the 👀 rule says that on a marked message the 👀 shows t
   expect(server.indexOf('your 👀 shows to him as ⚡')).toBeGreaterThan(server.indexOf('React first, then do the work.'))
   expect(server.indexOf('your 👀 shows to him as ⚡')).toBeLessThan(server.indexOf('Reaction events arrive as'))
 })
+
+// --- Monty's own corrections (second build, item 5) ------------------------------------
+
+test('corrections: "not what I wanted" and "not what I meant" beside asked and said fire correction', () => {
+  expect(signalsIn('Your fix is not okay. Not what I wanted.')).toEqual(['correction'])
+  expect(signalsIn('Not what I meant at all.')).toEqual(['correction'])
+  expect(signalsIn('That is not what I asked.')).toEqual(['correction'])
+})
+
+test('corrections: "not ok" and "not okay" fire correction', () => {
+  expect(signalsIn('That is not ok.')).toEqual(['correction'])
+  expect(signalsIn('Honestly, not okay.')).toEqual(['correction'])
+})
+
+test('corrections: "incomplete" within four words after "your" or "feel" fires correction', () => {
+  expect(signalsIn('Your restoration is incomplete.')).toEqual(['correction'])
+  expect(signalsIn('I feel the fix is incomplete.')).toEqual(['correction'])
+  // Four words after "your" is the edge: "incomplete" is the fourth.
+  expect(signalsIn('Your fix, it is incomplete.')).toEqual(['correction'])
+})
+
+test('corrections: "incomplete" with no "your" or "feel" before it, or five words after, does not fire', () => {
+  expect(signalsIn('the list is incomplete')).toEqual([])
+  expect(signalsIn('Your fix, it is now clearly incomplete.')).toEqual([])
+  expect(signalsIn('Your list of the open words is the one that is incomplete now.')).toEqual([])
+})

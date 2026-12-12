@@ -34,8 +34,13 @@ import { join } from 'path'
 import { isGroupChatType, TEE_DIR } from './post-log.ts'
 import type { OutputRunner } from './invite-excuse.ts'
 
-/** Copied from corrections-and-admissions.py, CORRECT (agents e72022b1). */
-export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|true|so|correct))\b|\bnot true\b|\bincorrect\b|\byou said\b|\bwhy did(n'?t)? you\b|\bages ago\b|\b(already|i) told you\b|\bhallucinat\w*|\bnot what i (asked|said)\b|\bstop\b.{0,20}\b(doing|saying)\b|\bi did not (ask|say)\b/i
+/**
+ * Copied from corrections-and-admissions.py, CORRECT (agents e72022b1), plus three
+ * of Monty's own corrections the copy missed (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12,
+ * second build, item 5): "not what I meant" and "not what I wanted"; "not ok" and
+ * "not okay"; and "incomplete" within four words after "your" or "feel".
+ */
+export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|true|so|correct))\b|\bnot true\b|\bincorrect\b|\byou said\b|\bwhy did(n'?t)? you\b|\bages ago\b|\b(already|i) told you\b|\bhallucinat\w*|\bnot what i (asked|said|meant|wanted)\b|\bstop\b.{0,20}\b(doing|saying)\b|\bi did not (ask|say)\b|\bnot ok(ay)?\b|\b(your|feel)\b(?:\W+\w+){0,3}?\W+incomplete\b/i
 
 /**
  * Copied from corrections-and-admissions.py, SWEAR (agents e72022b1), plus three
