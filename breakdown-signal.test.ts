@@ -782,3 +782,11 @@ test('corrections: "incomplete" with no "your" or "feel" before it, or five word
   expect(signalsIn('Your fix, it is now clearly incomplete.')).toEqual([])
   expect(signalsIn('Your list of the open words is the one that is incomplete now.')).toEqual([])
 })
+
+// --- third build, item 1: rule (b) names no bot he replies to ---
+
+test('rule (b): a post that replies to another bot is not rule (b), though this bot\'s own post is the latest (item 1, msg 9570)', async () => {
+  const { deps, logs } = harness({ tee: OWN_LAST })
+  expect(await breakdownSignal(deps, post({ reply_to_id: 9, reply_to_from: 'MK_MayaBot' }))).toBeUndefined()
+  expect(logs[0]).toMatchObject({ target: false, rule: null, top_own: true })
+})

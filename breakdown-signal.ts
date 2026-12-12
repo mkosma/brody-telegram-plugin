@@ -57,6 +57,9 @@ export const SWEAR_RE = /\bf+u+c+k\w*|\bshit\w*|\bwtf\b|\bdamn\w*|\bgoddam\w*|\b
  */
 export const EMPHASIS_RE = /!{2,}/
 
+/** Telegram bot usernames end in "bot", so a reply to one of those is a reply to a bot. */
+const BOT_NAME_RE = /bot$/i
+
 /** Quoted text is not Monty speaking to the agent: a phrase inside quotes is no signal. */
 const QUOTED_RE = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g
 
@@ -333,8 +336,11 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
 
   // Rule (a): his post replies to a message of this bot.
   const byReply = p.reply_to_from != null && bot !== '' && p.reply_to_from.toLowerCase() === bot.toLowerCase()
+  // His post replies to another bot's message: that bot is the one he is speaking to, so rule (b) does not name this bot (brief item 1).
+  const repliesToOtherBot = p.reply_to_from != null && BOT_NAME_RE.test(p.reply_to_from)
+    && p.reply_to_from.toLowerCase() !== bot.toLowerCase()
   // Rule (b): the latest post before his, from any bridge here, is this bot's own, and at most 12 hours old.
-  const byLast = !byReply && ownTop !== undefined && topAgeS !== null && now - topMs <= TWELVE_HOURS_MS
+  const byLast = !byReply && !repliesToOtherBot && ownTop !== undefined && topAgeS !== null && now - topMs <= TWELVE_HOURS_MS
   const target = byReply || byLast
   const rule = byReply ? 'a' : byLast ? 'b' : null
   const breakdownOf = byReply ? (p.reply_to_id ?? null) : byLast ? (mostRecent?.message_id ?? null) : null
