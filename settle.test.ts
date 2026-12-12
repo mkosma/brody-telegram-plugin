@@ -264,11 +264,21 @@ test('a pointing post keeps its bold and its link, and only the line carrying th
     { type: 'text_link', offset: keepAt + SUFFIX.length, length: 4, url: 'https://example.com' },
     { type: 'strikethrough', offset: 13, length: line2End - 13 },
   ])
-  // Every ask it points to is settled, so its buttons go.
+  // The post had no keyboard, and none is given back.
   expect(e.other.reply_markup).toEqual({ inline_keyboard: [] })
 })
 
-test('two asks on one pointing post, one settled: the settled line is struck, and the buttons stay until both are', async () => {
+test('a pointing post with its own question keeps its Yes and No, style included, when the only ask it links to is settled', async () => {
+  const yesNo = [[{ text: 'Yes', callback_data: 'ask:yes', style: 'success' }, { text: 'No', callback_data: 'ask:no' }]]
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Related to ${ASK_LINK}\nMay I do the second? Yes / No`, keyboard: yesNo })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  const e = r.edits.find(x => x.message_id === 9800)!
+  expect(e.text).toBe(`Related to ${ASK_LINK}${SUFFIX}\nMay I do the second? Yes / No`)
+  expect(e.other.reply_markup).toEqual({ inline_keyboard: yesNo })
+})
+
+test('two asks on one pointing post, one settled: the settled line is struck, and the buttons stay', async () => {
   const point = out(9800, {
     ts: '2026-12-12T20:30:00.000Z',
     rendered: `First ${ASK_LINK}\nSecond ${OTHER_LINK}`,
@@ -281,7 +291,7 @@ test('two asks on one pointing post, one settled: the settled line is struck, an
   const first = r.edits.find(e => e.message_id === 9800)!
   expect(first.text).toBe(`First ${ASK_LINK}${SUFFIX}\nSecond ${OTHER_LINK}`)
   expect(first.other.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Open', callback_data: 'omf:abc', style: 'primary' }]] })
-  // W2 is then closed; the sweep reads the teed line, and strikes the second line and drops the buttons.
+  // W2 is then closed; the sweep reads the teed line, and strikes the second line. The buttons are given back as they were.
   const later = rig({ waits: [closed('W1', 'kept'), closed('W2', 'declined', { disposed_at: '2026-12-12T23:10:00Z', link: OTHER_LINK })], lines: [askingPost(), otherPost, point] })
   later.state.value = { cursor: '2026-12-12T23:05:00.000Z', done: ['W1'] }
   // The first sweep's edit to the pointing post, as the bridge would have logged it.
@@ -289,20 +299,30 @@ test('two asks on one pointing post, one settled: the settled line is struck, an
   await sweepSettled(later.deps)
   const second = later.edits.find(e => e.message_id === 9800)!
   expect(second.text).toBe(`First ${ASK_LINK}${SUFFIX}\nSecond ${OTHER_LINK} ✓ Withdrawn 5:10p`)
-  expect(second.other.reply_markup).toEqual({ inline_keyboard: [] })
+  expect(second.other.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Open', callback_data: 'omf:abc', style: 'primary' }]] })
 })
 
-test('a pointing post with a copy button is left alone while an ask it points to is open, and loses it once all are settled', async () => {
+test('a pointing post with a copy button is left alone and counted, whether or not the ask it points to is open', async () => {
   const copyKeyboard = [[{ text: 'Run', copy: true }]]
   const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Ask ${ASK_LINK}\nand ${OTHER_LINK}`, keyboard: copyKeyboard })
   const open = rig({ waits: [closed('W1', 'kept'), wait('W2', { link: OTHER_LINK })], lines: [askingPost(), point] })
   await sweepSettled(open.deps)
   expect(open.edits.find(e => e.message_id === 9800)).toBeUndefined()
-  expect(open.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'a copy button, and an ask it points to is open: its keyboard could not be put back' })
+  expect(open.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
 
   const settledAll = rig({ waits: [closed('W1', 'kept'), closed('W2', 'kept', { disposed_at: '2026-12-12T23:04:00Z' })], lines: [askingPost(), point] })
   await sweepSettled(settledAll.deps)
-  expect(settledAll.edits.find(e => e.message_id === 9800)!.other.reply_markup).toEqual({ inline_keyboard: [] })
+  expect(settledAll.edits.find(e => e.message_id === 9800)).toBeUndefined()
+  expect(settledAll.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
+})
+
+test('a pointing post with its own Yes and No and a copy button is left alone when the only ask it links to is settled', async () => {
+  const keyboard = [[{ text: 'Yes', callback_data: 'ask:yes' }, { text: 'Run', copy: true }]]
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Related to ${ASK_LINK}\nRun it?`, keyboard })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  expect(r.edits.find(e => e.message_id === 9800)).toBeUndefined()
+  expect(r.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
 })
 
 test('an agent who edited a post after the answer has the last word: the sweep does not touch it', async () => {
@@ -566,14 +586,14 @@ test('a not-now, reopened by huddle with the same link, and then kept: the defer
   expect(r.edits[0].text).toBe('✓ Answered 5:05p\nShould we ship the deck?')
 })
 
-test('a deferred row beside the kept row for the same ask does not hold a pointing post\'s buttons', async () => {
+test('a deferred row beside the kept row for the same ask leaves a pointing post\'s buttons as they were', async () => {
   const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}`, keyboard: [[{ text: 'Open', callback_data: 'omf:abc' }]] })
   const r = rig({
     waits: [closed('W1', 'deferred', { disposed_at: '2026-12-12T23:02:00Z' }), closed('W2', 'kept', { disposed_at: '2026-12-12T23:05:00Z' })],
     lines: [askingPost(), point],
   })
   await sweepSettled(r.deps)
-  expect(r.edits.find(e => e.message_id === 9800)!.other.reply_markup).toEqual({ inline_keyboard: [] })
+  expect(r.edits.find(e => e.message_id === 9800)!.other.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Open', callback_data: 'omf:abc' }]] })
 })
 
 // --- an edit that cannot pass is an end for its post, and a retry is bounded ------------

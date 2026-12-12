@@ -25,8 +25,10 @@
  *   - a pointing post (this bot's, in the chat of the ask, with a higher message
  *     id than the ask, carrying its link, whichever spelling) has only the lines
  *     that carry that link struck through, with the words after each, not struck.
- *     Its buttons go only once every ask it points to is settled. The asking post
- *     may be another bot's: only the marking needs this bot to hold it;
+ *     Its keyboard is given back as it was, always: it may carry a question of its
+ *     own. A pointing post with a copy button is left alone and counted, since its
+ *     keyboard could not be given back. The asking post may be another bot's: only
+ *     the marking needs this bot to hold it;
  *   - a deferred wait is closed: huddle opens a new one for the same link, and
  *     that one is the open wait;
  *   - nothing else about a post changes. The edit is built from the post log's
@@ -241,7 +243,6 @@ export const hasTapped = (k: Keyboard): boolean =>
 
 /** A wait is open until it has a disposition. A `deferred` is a not-now: it is closed, and huddle opens a new wait for the same link. */
 export const isOpen = (w: WaitRow): boolean => !w.disposition
-const isSettledWord = (w: WaitRow): boolean => w.disposition === 'kept' || w.disposition === 'declined'
 const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN)
 
 // --- the post log, indexed -------------------------------------------------------------
@@ -401,12 +402,6 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   }
   const word = settleWord(row.disposition, time)!
 
-  // An ask is settled when every wait that names it is closed kept or declined.
-  const settled = (url: string) => {
-    const k = keyOf(url)
-    const named = waits.filter(w => w.disposition !== 'deferred' && (keyOf(w.link) === k || keyOf(w.yes_link) === k))
-    return named.length > 0 && named.every(isSettledWord)
-  }
   const plans: Plan[] = []
 
   // 1. The asking post: marked at the top, untapped buttons removed.
@@ -452,24 +447,17 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
       .filter(s => ranges.some(r => r.start < s.end && r.end > s.start))
       .filter(s => !rendered.slice(s.start, s.end).endsWith(` ${word}`))
     if (needs.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
-    // Every ask this post points to, as the wait rows name them.
-    const byMessage = new Map<string, string>()
-    for (const w of waits) for (const u of [w.link, w.yes_link]) {
-      const k = keyOf(u)
-      if (k !== undefined && !byMessage.has(k)) byMessage.set(k, u!)
-    }
-    const pointedTo = [...byMessage.values()].filter(u => linkRanges(rendered, ents, u).length > 0)
-    const allSettled = pointedTo.every(settled)
+    // Its keyboard could not be given back if it has a copy button, so it is left alone whatever is settled.
     const keyboard = keyboardOf(post)
-    if (!allSettled && hasCopy(keyboard)) {
-      left.push({ message_id: post.message_id, role: 'pointing', why: 'a copy button, and an ask it points to is open: its keyboard could not be put back' })
+    if (hasCopy(keyboard)) {
+      left.push({ message_id: post.message_id, role: 'pointing', why: 'a copy button: its keyboard could not be put back' })
       continue
     }
     const built = rebuild(rendered, ents, needs.map(s => ({ at: s.end, text: ` ${word}` })), needs.map(s => ({ start: s.start, end: s.end })))
     plans.push({
       chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'pointing',
       text: built.text, entities: built.entities,
-      markup: allSettled ? { inline_keyboard: [] } : restoreMarkup(keyboard),
+      markup: restoreMarkup(keyboard),
       link_preview_options: post.latest.link_preview_options,
     })
   }
