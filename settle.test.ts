@@ -174,7 +174,6 @@ test('indexPosts keeps each post\'s latest line and first send time, and only gr
   expect([...posts.keys()]).toEqual([`${CHAT}/1`])
   const p = posts.get(`${CHAT}/1`)!
   expect(p.latest.rendered).toBe('b')
-  expect(p.sent_ts).toBe('2026-12-12T20:00:00.000Z')
 })
 
 // --- the sweep ------------------------------------------------------------------------

@@ -22,16 +22,24 @@
  *   - the asking post keeps its text, gains the line on a line of its own at
  *     the top, and loses its untapped buttons. A post a tap already marked, or
  *     one with separate questions, is left alone;
- *   - a pointing post (this bot's, sent since the wait was opened, carrying a
- *     link to the ask) has only the lines that carry that link struck through,
- *     with the words after each, not struck. Its buttons go only once every
- *     ask it points to is settled;
+ *   - a pointing post (this bot's, in the chat of the ask, with a higher message
+ *     id than the ask, carrying its link, whichever spelling) has only the lines
+ *     that carry that link struck through, with the words after each, not struck.
+ *     Its buttons go only once every ask it points to is settled. The asking post
+ *     may be another bot's: only the marking needs this bot to hold it;
+ *   - a deferred wait is closed: huddle opens a new one for the same link, and
+ *     that one is the open wait;
  *   - nothing else about a post changes. The edit is built from the post log's
- *     Telegram text and entities, never from the markdown the agent wrote;
+ *     Telegram text and entities, never from the markdown the agent wrote, and
+ *     it gives back the link preview the post has;
  *   - a line is never added twice; a post an agent edited after the answer is
  *     the agent's, and the sweep does not touch it;
- *   - a Telegram error that is not "not modified" or "message to edit not
- *     found" leaves the row for the next sweep, and the cursor does not pass it.
+ *   - a Telegram error on an edit: 429, 5xx, and no answer from the network hold
+ *     the row, and the cursor does not pass it, until RETRY_LIMIT tries, when the
+ *     row is given up and logged. Any other refusal ends that post, logged with
+ *     its reason; an edit past TELEGRAM_TEXT_MAX is not tried;
+ *   - a post log line that does not parse is skipped and counted, and the post it
+ *     was for is left alone.
  *
  * Kept out of server.ts because importing server.ts starts the bot.
  */
@@ -238,12 +246,11 @@ const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : 
 
 // --- the post log, indexed -------------------------------------------------------------
 
-/** One post of this bot: when it was sent, and its latest log line (the post as it now stands). */
+/** One post of this bot, and its latest log line (the post as it now stands). */
 export type Post = {
   chat_id: string
   message_id: number
   thread_id: number | null
-  sent_ts: string
   latest: Record<string, unknown>
 }
 
@@ -253,13 +260,10 @@ export function indexPosts(lines: Array<Record<string, unknown>>): Map<string, P
   for (const e of lines) {
     if (e.dir !== 'out' || typeof e.message_id !== 'number' || typeof e.chat_id !== 'string') continue
     if (!isGroupChatId(e.chat_id)) continue
-    const key = `${e.chat_id}/${e.message_id}`
-    const prior = posts.get(key)
-    posts.set(key, {
+    posts.set(messageKey(e.chat_id, e.message_id), {
       chat_id: e.chat_id,
       message_id: e.message_id,
       thread_id: (e.thread_id as number | null | undefined) ?? null,
-      sent_ts: prior?.sent_ts ?? String(e.ts),
       latest: e,
     })
   }
