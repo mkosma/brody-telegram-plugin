@@ -393,7 +393,7 @@ test('another Telegram error is tried again: the row stays, and so does the curs
   const r = rig({
     waits: [closed('W1', 'kept')], lines: [askingPost()],
     edit: async (chat_id, message_id, text, other) => {
-      if (fail) { fail = false; throw Object.assign(new Error('Too Many Requests'), { description: 'Too Many Requests: retry after 30' }) }
+      if (fail) { fail = false; throw Object.assign(new Error('Too Many Requests'), { description: 'Too Many Requests: retry after 30', error_code: 429 }) }
       return { message_id, text, entities: (other.entities as Ent[]) ?? [] }
     },
   })
@@ -566,4 +566,72 @@ test('a deferred row beside the kept row for the same ask does not hold a pointi
   })
   await sweepSettled(r.deps)
   expect(r.edits.find(e => e.message_id === 9800)!.other.reply_markup).toEqual({ inline_keyboard: [] })
+})
+
+// --- an edit that cannot pass is an end for its post, and a retry is bounded ------------
+
+const refused = (description: string, error_code: number) => Object.assign(new Error(description), { description, error_code })
+
+test('a refusal that will not pass ends its post, logged with the reason, and the row goes on to the next post', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}` })
+  const r = rig({
+    waits: [closed('W1', 'kept')], lines: [askingPost(), point],
+    edit: async (chat_id, message_id, text, other) => {
+      if (message_id === ASK) throw refused("Bad Request: message can't be edited", 400)
+      r.edits.push({ chat_id, message_id, text, other })
+      return { message_id, text, entities: (other.entities as Ent[]) ?? [] }
+    },
+  })
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.state.value?.cursor).toBe('2026-12-12T23:05:00.000Z')
+  expect(r.edits.map(e => e.message_id)).toEqual([9800])
+  expect(r.logged[0].left).toEqual([{ message_id: ASK, role: 'ask', why: "Telegram refused the edit: Bad Request: message can't be edited" }])
+})
+
+test('a lost right (403) ends its post, and a 429 or a 5xx holds the row', async () => {
+  const lost = rig({
+    waits: [closed('W1', 'kept')], lines: [askingPost()],
+    edit: async () => { throw refused('Forbidden: bot was kicked from the group chat', 403) },
+  })
+  expect((await sweepSettled(lost.deps)).status).toBe('done')
+  expect(lost.logged[0].left).toEqual([{ message_id: ASK, role: 'ask', why: 'Telegram refused the edit: Forbidden: bot was kicked from the group chat' }])
+  for (const code of [429, 500, 502]) {
+    const held = rig({ waits: [closed('W1', 'kept')], lines: [askingPost()], edit: async () => { throw refused('Telegram is down', code) } })
+    expect((await sweepSettled(held.deps)).status).toBe('retry')
+    expect(held.state.value?.cursor).toBe(CURSOR)
+  }
+})
+
+test('a row that keeps failing is given up after 10 tries, its state is kept between them, and the cursor moves on', async () => {
+  const r = rig({
+    waits: [closed('W1', 'kept')], lines: [askingPost()],
+    edit: async () => { throw refused('Internal Server Error', 500) },
+  })
+  for (let i = 1; i < 10; i++) {
+    expect((await sweepSettled(r.deps)).status).toBe('retry')
+    expect(r.state.value?.tries).toEqual({ wait: 'W1', n: i })
+    expect(r.state.value?.cursor).toBe(CURSOR)
+  }
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.state.value).toEqual({ cursor: '2026-12-12T23:05:00.000Z', done: ['W1'] })
+  expect(r.logged.at(-1)).toMatchObject({ wait: 'W1', status: 'given-up', tries: 10 })
+})
+
+test('an edit that would pass 4,096 characters is not tried, and the post is counted', async () => {
+  const long = 'x'.repeat(4090)
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost({ rendered: long })] })
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.edits).toEqual([])
+  expect(r.logged[0].left).toEqual([{ message_id: ASK, role: 'ask', why: "the edit would be 4107 characters, past Telegram's 4096" }])
+})
+
+test('the tries are kept in the state file, and an unreadable state fails the read rather than resetting the count', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'settle-tries-'))
+  try {
+    const store = fileSettleStore(join(dir, 'settled.json'))
+    store.save({ cursor: CURSOR, done: [], tries: { wait: 'W1', n: 4 } })
+    expect(store.load()).toEqual({ cursor: CURSOR, done: [], tries: { wait: 'W1', n: 4 } })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

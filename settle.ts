@@ -44,6 +44,10 @@ import { isGroupChatId, outEntry, type Tee } from './post-log.ts'
 import type { OutputRunner } from './invite-excuse.ts'
 
 export const SETTLE_SWEEP_MS = 2 * 60 * 1000
+/** Tries a row gets before it is given up and the cursor moves on. */
+export const RETRY_LIMIT = 10
+/** Telegram's cap on a text, in characters, after its entities are parsed. An edit past it is not tried. */
+export const TELEGRAM_TEXT_MAX = 4096
 export const SETTLE_LOG = process.env.TELEGRAM_SETTLE_LOG ?? join(homedir(), '.claude', 'logs', 'settle-sweep.jsonl')
 /** The zone when resolve-monty-tz fails, as its other callers take it. */
 export const FALLBACK_ZONE = 'America/Chicago'
@@ -68,7 +72,7 @@ export type WaitRow = {
 export type WaitRead = { ok: true; rows: WaitRow[] } | { ok: false; detail: string }
 
 /** The cursor is the disposed_at of the last row handled; `done` names the rows handled at exactly that time. */
-export type SettleState = { cursor: string; done: string[] }
+export type SettleState = { cursor: string; done: string[]; /** The row in hand, and how many of its tries have failed. */ tries?: { wait: string; n: number } }
 export type SettleStore = { load: () => SettleState | undefined; save: (s: SettleState) => void }
 
 export type SettleDeps = {
@@ -318,7 +322,15 @@ export async function sweepSettled(deps: SettleDeps): Promise<SweepReport> {
       lines = deps.readPostLines(bot)
     }
     const result = await settleRow({ row, waits, bot, deps, lines: () => lines, zone: zoneNow })
-    if (result === 'retry') return { status: 'retry', rows: handled }
+    if (result === 'retry') {
+      // A row that keeps failing must not hold the rows after it for good: after RETRY_LIMIT tries it is given up.
+      const n = (current.tries?.wait === row.id ? current.tries.n : 0) + 1
+      if (n < RETRY_LIMIT) {
+        deps.store.save({ ...current, tries: { wait: row.id, n } })
+        return { status: 'retry', rows: handled }
+      }
+      deps.log({ ts: (deps.now ?? (() => new Date()))().toISOString(), wait: row.id, disposition: row.disposition ?? null, bot, status: 'given-up', tries: n, why: `tried ${n} times; the cursor moves on` })
+    }
     handled++
     // The cursor moves only past a row that is handled, so a restart redoes at most the row in hand,
     // and a redone row finds its line already there.
@@ -449,6 +461,10 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
 
   // 3. The edits. A Telegram error other than the two ends is tried again on the next sweep.
   for (const plan of plans) {
+    if (plan.text.length > TELEGRAM_TEXT_MAX) {
+      left.push({ message_id: plan.message_id, role: plan.role, why: `the edit would be ${plan.text.length} characters, past Telegram's ${TELEGRAM_TEXT_MAX}` })
+      continue
+    }
     let answer: unknown
     try {
       answer = await deps.edit(plan.chat_id, plan.message_id, plan.text, { entities: plan.entities, reply_markup: plan.markup })
@@ -456,6 +472,8 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
       const why = describe(e)
       if (/message is not modified/i.test(why)) { already.push({ message_id: plan.message_id, role: plan.role, why: 'Telegram: not modified' }); continue }
       if (/message to edit not found/i.test(why)) { left.push({ message_id: plan.message_id, role: plan.role, why: 'Telegram: message to edit not found' }); continue }
+      // A refusal that will not pass (a text Telegram cannot edit, a lost right) ends this post, and the row goes on.
+      if (!retriable(e)) { left.push({ message_id: plan.message_id, role: plan.role, why: `Telegram refused the edit: ${why}` }); continue }
       deps.stderr(`settle: edit of message ${plan.message_id} failed, tried again next sweep: ${why}\n`)
       log({ status: 'retry', why: `edit of message ${plan.message_id} failed: ${why}`, edited, left, already })
       return 'retry'
@@ -492,6 +510,16 @@ function editBlock(post: Post, row: WaitRow): string | undefined {
   return undefined
 }
 
+/**
+ * Whether a failed edit may pass on a later try: Telegram's 429 and its 5xx, and a request that
+ * got no answer at all. Any other Telegram refusal (a text it cannot edit, a lost right) will not.
+ */
+export function retriable(e: unknown): boolean {
+  const code = (e as { error_code?: unknown } | undefined)?.error_code
+  if (typeof code === 'number') return code === 429 || code >= 500
+  return true
+}
+
 function describe(e: unknown): string {
   return (e as { description?: string })?.description ?? (e instanceof Error ? e.message : String(e))
 }
@@ -511,7 +539,9 @@ export function fileSettleStore(file: string): SettleStore {
       }
       const d = JSON.parse(raw) as Partial<SettleState>
       if (typeof d.cursor !== 'string' || !Array.isArray(d.done)) throw new Error('the state has no cursor')
-      return { cursor: d.cursor, done: d.done.map(String) }
+      const t = d.tries
+      const tries = t && typeof t.wait === 'string' && typeof t.n === 'number' ? { wait: t.wait, n: t.n } : undefined
+      return { cursor: d.cursor, done: d.done.map(String), ...(tries ? { tries } : {}) }
     },
     save: s => {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
