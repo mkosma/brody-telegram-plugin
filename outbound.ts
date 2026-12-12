@@ -719,9 +719,9 @@ export async function runReact(
   // the bridge marked, the agent's 👀 is sent as ⚡: an agent has read it, and the signal
   // fired. Any other emoji goes as sent.
   const emoji = args.emoji as string
-  const sent = emoji === '👀' && deps.marked?.(chat_id, message_id) ? '⚡' : emoji
-  await deps.api.setMessageReaction(chat_id, message_id, [{ type: 'emoji', emoji: sent }])
-  return { content: [{ type: 'text', text: 'reacted' }] }
+  const signal = emoji === '👀' && deps.marked?.(chat_id, message_id) === true
+  await deps.api.setMessageReaction(chat_id, message_id, [{ type: 'emoji', emoji: signal ? '⚡' : emoji }])
+  return { content: [{ type: 'text', text: signal ? 'reacted ⚡ (this message set off the breakdown signal)' : 'reacted' }] }
 }
 
 export type EditApi = {

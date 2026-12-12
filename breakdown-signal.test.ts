@@ -735,3 +735,16 @@ test('reaction: an unreadable breakdown log sends 👀 as given', async () => {
   expect(await reactWith('👀', (c, m) => markedByBridge(dir, BOT, c, m))).toBe('👀')
   expect(await reactWith('👀', (c, m) => markedByBridge(join(dir, 'absent.jsonl'), BOT, c, m))).toBe('👀')
 })
+
+test('reaction answer: a 👀 sent as ⚡ says that this message set off the signal; any other reaction says reacted', async () => {
+  const file = markFile([markLine()])
+  const marked = (c: string, m: number) => markedByBridge(file, BOT, c, m)
+  const answer = async (emoji: string, mark?: typeof marked) => (await runReact({
+    api: { setMessageReaction: async () => true },
+    assertAllowedChat: () => {},
+    marked: mark,
+  }, { chat_id: GROUP, message_id: '900', emoji })).content[0].text
+  expect(await answer('👀', marked)).toBe('reacted ⚡ (this message set off the breakdown signal)')
+  expect(await answer('👀')).toBe('reacted')
+  expect(await answer('👍', marked)).toBe('reacted')
+})
