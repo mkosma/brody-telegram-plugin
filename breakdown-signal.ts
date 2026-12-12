@@ -242,16 +242,31 @@ function firstLine(text: string): string {
 }
 
 /**
- * The line the agent sees, as the spec words it. A "none" says only what was
- * read: no open intention is linked, and how to link one (the brief's item 2).
+ * The row sentence, shared by both lines. A "none" says only what was read: no
+ * open intention is linked, and how to link one (the brief's item 2).
  */
-export function breakdownLine(row: RowRead, agent: string): string {
+function rowSentence(row: RowRead, agent: string): string {
+  if (row.status === 'found') return `Your word on this is row ${row.id}.`
+  if (row.status === 'timeout' || row.status === 'unread') return 'Your word on this could not be read.'
+  return 'No open intention of yours is linked to this signal; if you gave this word, link it: '
+    + `promise-store amend --id ROW --field held_by --value ${WORD_LINK} --why WHY --authored-by ${agent}.`
+}
+
+/**
+ * The line the agent sees, as the spec words it. With `emphasis` alone (the
+ * brief's item 2) he may be delighted, so the line asks the agent to read him
+ * and says a breakdown only if he is angry at its last post. Otherwise the line
+ * declares the breakdown: a swear or a correction is one.
+ */
+export function breakdownLine(row: RowRead, agent: string, emphasisOnly = false): string {
+  if (emphasisOnly) {
+    return 'Monty used repeated exclamation marks. Read whether he is angry, urgent, or pleased. '
+      + `If he is angry at something in your last post here, declare the breakdown and restore. ${rowSentence(row, agent)} `
+      + 'If he is not, answer him as you would have, and do not mention breakdowns.'
+  }
   const head = "Monty's post may mark a breakdown in your last post here."
   const tail = 'Declare it and restore, or say plainly why this one is not a breakdown.'
-  if (row.status === 'found') return `${head} Your word on this is row ${row.id}. ${tail}`
-  if (row.status === 'timeout' || row.status === 'unread') return `${head} Your word on this could not be read. ${tail}`
-  return `${head} No open intention of yours is linked to this signal; if you gave this word, link it: `
-    + `promise-store amend --id ROW --field held_by --value ${WORD_LINK} --why WHY --authored-by ${agent}. ${tail}`
+  return `${head} ${rowSentence(row, agent)} ${tail}`
 }
 
 /**
@@ -324,7 +339,7 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   return {
     breakdown_signal: signals.join(','),
     breakdown_of: String(breakdownOf),
-    breakdown_line: breakdownLine(row, deps.agent),
+    breakdown_line: breakdownLine(row, deps.agent, signals.length === 1 && signals[0] === 'emphasis'),
   }
 }
 

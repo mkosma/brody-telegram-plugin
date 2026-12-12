@@ -383,6 +383,42 @@ test('line: the row id is named, in the spec\'s words', () => {
   )
 })
 
+test('line: emphasis alone gets its own line, with the row named and no declare-it tail', async () => {
+  const { deps, logs } = harness({ tee: OWN_LAST })
+  const mark = await breakdownSignal(deps, post({ text: 'This is amazing!!!!' }))
+  expect(logs[0]).toMatchObject({ rule: 'b', row_id: ROW, signals: ['emphasis'] })
+  expect(mark).toEqual({
+    breakdown_signal: 'emphasis',
+    breakdown_of: '11',
+    breakdown_line: 'Monty used repeated exclamation marks. Read whether he is angry, urgent, or pleased. '
+      + 'If he is angry at something in your last post here, declare the breakdown and restore. '
+      + `Your word on this is row ${ROW}. `
+      + 'If he is not, answer him as you would have, and do not mention breakdowns.',
+  })
+  expect(breakdownLine({ status: 'found', id: ROW }, 'Grady', true)).not.toContain('Declare it and restore, or say plainly')
+})
+
+test('line: emphasis alone with no row, or an unread one, keeps the row sentence of the present line', async () => {
+  const none = harness({ tee: OWN_LAST, run: async () => ({ rc: 0, stdout: '[]', stderr: '' }) })
+  const noneLine = (await breakdownSignal(none.deps, post({ text: 'Fine!!' })))?.breakdown_line ?? ''
+  expect(noneLine).toContain('No open intention of yours is linked to this signal; if you gave this word, link it: ')
+  expect(noneLine).toContain('--authored-by Grady.')
+  expect(noneLine.startsWith('Monty used repeated exclamation marks. ')).toBe(true)
+  const unread = harness({ tee: OWN_LAST, run: async () => ({ rc: 127, stdout: '', stderr: 'x', truncated: false }) })
+  const unreadLine = (await breakdownSignal(unread.deps, post({ text: 'Fine!!' })))?.breakdown_line ?? ''
+  expect(unreadLine).toContain('Your word on this could not be read. If he is not, answer him')
+})
+
+test('line: a swear or a correction with emphasis keeps the present line', async () => {
+  const { deps } = harness({ tee: OWN_LAST })
+  const swear = (await breakdownSignal(deps, post({ text: 'Wtf!!' })))?.breakdown_line ?? ''
+  expect(swear).toBe(breakdownLine({ status: 'found', id: ROW }, 'Grady'))
+  expect(swear).toContain('Declare it and restore, or say plainly why this one is not a breakdown.')
+  const corr = harness({ tee: OWN_LAST })
+  const correction = (await breakdownSignal(corr.deps, post({ text: "That's wrong!!" })))?.breakdown_line ?? ''
+  expect(correction).toBe(breakdownLine({ status: 'found', id: ROW }, 'Grady'))
+})
+
 // --- the runner's cut ---------------------------------------------------------------
 
 test('runner cut: keepPiece keeps at most max characters, and marks what it dropped', () => {
