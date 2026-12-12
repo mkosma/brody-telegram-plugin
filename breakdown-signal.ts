@@ -11,8 +11,10 @@
  *
  * TARGET, WITHOUT A CROSS-HOST READ.
  *   (a) his post replies to a message of this bot: this bridge is the target;
- *   (b) else, this bot's own last post in the topic is the most recent post it
- *       has seen there before his: this bridge is the target.
+ *   (b) else, the most recent post in the topic before his, read from every
+ *       bridge log in TEE_DIR on this host, is this bot's own, and is at most 12
+ *       hours old: this bridge is the target. Each log is read from its last
+ *       megabyte (BRIEF-breakdown-signal-hears-exclamation-marks-2026-12-12, item 4).
  * Only a delivered post is annotated. A dropped post is logged with
  * delivered:false and annotates nothing (the brief's ruling 4).
  *
@@ -27,7 +29,7 @@
  * can see which bridges heard the post.
  */
 
-import { appendFileSync, mkdirSync, readFileSync } from 'fs'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readdirSync, readSync } from 'fs'
 import { join } from 'path'
 import { isGroupChatType, TEE_DIR } from './post-log.ts'
 import type { OutputRunner } from './invite-excuse.ts'
@@ -79,7 +81,15 @@ export type TeeLine = {
   from_id?: string | null
   text?: string
   edit?: boolean
+  /** When the line was written, ISO 8601. */
+  ts?: string
 }
+
+/** One bridge's post log, as read on this host: the bot's username and its lines. */
+export type TeeFile = { bot: string; lines: TeeLine[] }
+
+/** Every bridge log in TEE_DIR: the ones read, and the names of the ones that could not be. */
+export type TeeSet = { files: TeeFile[]; unread: string[] }
 
 export type BreakdownInput = {
   chat_id: string
@@ -102,8 +112,10 @@ export type BreakdownDeps = {
   bot: () => string
   /** The agent this bridge serves ('<Agent>' when unknown). */
   agent: string
-  /** This bot's own post log, read at each signal post. */
-  readTee: () => TeeLine[]
+  /** Every bridge log on this host, read at each signal post. */
+  readTees: () => TeeSet
+  /** The clock, in ms: when Monty's post arrived (Date.now in production). */
+  now?: () => number
   /** Is this Telegram user id Monty's (on the bridge's allowFrom)? */
   isMonty: (fromId: string) => boolean
   /** promise-store's runner: spawnOutput in production. */
@@ -296,17 +308,28 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
 
   const bot = deps.bot()
   const thread = p.thread_id ?? null
-  const before = priorPosts(deps.readTee(), p.chat_id, thread, p.message_id)
+  const now = (deps.now ?? Date.now)()
+  const set = deps.readTees()
+  const ownFile = bot !== '' ? set.files.find(f => f.bot.toLowerCase() === bot.toLowerCase()) : undefined
+  // Every bridge's posts in this topic, so the latest one is found whichever bot wrote it.
+  const before = priorPosts(set.files.flatMap(f => f.lines), p.chat_id, thread, p.message_id)
   // Monty often posts in bursts: rule (b) looks past his own earlier posts (brief ruling 1).
   const mostRecent = before.filter(e => !isMontyLine(deps, e)).pop()
-  const ownLast = [...before].reverse().find(e => e.dir === 'out')
+  // This bot's own last post: the song-title test reads it (its own log only).
+  const ownLast = priorPosts(ownFile?.lines ?? [], p.chat_id, thread, p.message_id).reverse().find(e => e.dir === 'out')
   const signals = signalsIn(p.text, ownLast?.text)
   if (signals.length === 0) return undefined
 
+  // The bot's own line for the latest post, if it wrote it: its time says how old it is.
+  const ownTop = mostRecent && ownFile?.lines.find(e => e.dir === 'out' && !e.edit
+    && e.chat_id === p.chat_id && e.message_id === mostRecent.message_id)
+  const topMs = ownTop?.ts ? Date.parse(ownTop.ts) : NaN
+  const topAgeS = ownTop && !Number.isNaN(topMs) ? Math.round((now - topMs) / 1000) : null
+
   // Rule (a): his post replies to a message of this bot.
   const byReply = p.reply_to_from != null && bot !== '' && p.reply_to_from.toLowerCase() === bot.toLowerCase()
-  // Rule (b): this bot's own post is the most recent post it has seen before his.
-  const byLast = !byReply && mostRecent?.dir === 'out'
+  // Rule (b): the latest post before his, from any bridge here, is this bot's own, and at most 12 hours old.
+  const byLast = !byReply && ownTop !== undefined && topAgeS !== null && now - topMs <= TWELVE_HOURS_MS
   const target = byReply || byLast
   const rule = byReply ? 'a' : byLast ? 'b' : null
   const breakdownOf = byReply ? (p.reply_to_id ?? null) : byLast ? (mostRecent?.message_id ?? null) : null
@@ -323,6 +346,10 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
     delivered: p.delivered,
     own_last_message_id: ownLast?.message_id ?? null,
     breakdown_of: breakdownOf,
+    top_message_id: mostRecent?.message_id ?? null,
+    top_own: ownTop !== undefined,
+    top_age_s: topAgeS,
+    unread_logs: set.unread,
   }
 
   if (!target) {
@@ -348,16 +375,74 @@ async function decide(deps: BreakdownDeps, p: BreakdownInput): Promise<Breakdown
   }
 }
 
-/** This bot's own post log, read whole; a missing or unreadable file is no posts. */
-export function readTeeLines(file: string): TeeLine[] {
-  let raw: string
-  try { raw = readFileSync(file, 'utf8') } catch { return [] }
+/** How much of a bridge log is read: its last megabyte. Whole lines only. */
+export const TEE_TAIL_BYTES = 1_048_576
+
+/** 12 hours: the most recent post of this bot that still makes it the target by rule (b). */
+export const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000
+
+/** A bridge's log file in TEE_DIR: <bot username>.jsonl, the bot's username starting MK_. */
+const BRIDGE_LOG_RE = /^MK_.*Bot\.jsonl$/
+
+/** One line per post as JSON, a bad line skipped. */
+function parseTeeLines(text: string): TeeLine[] {
   const out: TeeLine[] = []
-  for (const line of raw.split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line) continue
     try { out.push(JSON.parse(line) as TeeLine) } catch {}
   }
   return out
+}
+
+/**
+ * The last `bytes` of a bridge log, whole lines only. Throws when the file cannot
+ * be read: the caller names it as unread.
+ */
+export function readTeeTail(file: string, bytes = TEE_TAIL_BYTES): TeeLine[] {
+  const fd = openSync(file, 'r')
+  try {
+    const size = fstatSync(fd).size
+    const len = Math.min(size, bytes)
+    const buf = Buffer.alloc(len)
+    let got = 0
+    while (got < len) {
+      const n = readSync(fd, buf, got, len - got, size - len + got)
+      if (n === 0) break
+      got += n
+    }
+    let text = buf.subarray(0, got).toString('utf8')
+    // A tail that starts mid-line drops that partial line.
+    if (size > len) {
+      const nl = text.indexOf('\n')
+      text = nl < 0 ? '' : text.slice(nl + 1)
+    }
+    return parseTeeLines(text)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
+ * Every bridge log in `dir`, each read from its tail. A log that cannot be read is
+ * skipped and its file name listed in `unread`. A missing directory is no logs.
+ */
+export function readTeeSet(dir: string): TeeSet {
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? { files: [], unread: [] } : { files: [], unread: [dir] }
+  }
+  const files: TeeFile[] = []
+  const unread: string[] = []
+  for (const name of names.filter(n => BRIDGE_LOG_RE.test(n)).sort()) {
+    try {
+      files.push({ bot: name.slice(0, -'.jsonl'.length), lines: readTeeTail(join(dir, name)) })
+    } catch {
+      unread.push(name)
+    }
+  }
+  return { files, unread }
 }
 
 /** The file beside the post log: breakdown-signals.jsonl. */

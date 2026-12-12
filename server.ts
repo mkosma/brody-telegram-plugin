@@ -62,7 +62,7 @@ import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, r
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
-import { breakdownSignal, appendBreakdownLog, readTeeLines, type BreakdownDeps } from './breakdown-signal.ts'
+import { breakdownSignal, appendBreakdownLog, readTeeSet, type BreakdownDeps } from './breakdown-signal.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -1653,13 +1653,14 @@ const montyDeps: MontyDeps = {
   allowFrom: () => loadAccess().allowFrom,
 }
 
-// The breakdown signal (breakdown-signal.ts): this bot's own post log is the
-// record of its last post in a topic, read at each signal post; the agent's
-// word is read from promise-store by the spawnOutput runner, bounded there.
+// The breakdown signal (breakdown-signal.ts): every bridge's post log on this
+// host (each read from its last megabyte) is the record of the latest post in a
+// topic, read at each signal post; the agent's word is read from promise-store
+// by the spawnOutput runner, bounded there.
 const breakdownDeps: BreakdownDeps = {
   bot: () => botUsername,
   agent: ACCESS_AGENT,
-  readTee: () => readTeeLines(join(TEE_DIR, `${botUsername}.jsonl`)),
+  readTees: () => readTeeSet(TEE_DIR),
   isMonty: id => loadAccess().allowFrom.includes(id),
   run: spawnOutput,
   log: entry => appendBreakdownLog(entry),

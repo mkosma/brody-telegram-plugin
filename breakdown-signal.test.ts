@@ -8,12 +8,17 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { repliesToTopicRoot } from './group-gate.ts'
 import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
-import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeLines, linksSignal, ROW_READ_MS, ROW_LIST_MAX_CHARS, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeLine } from './breakdown-signal.ts'
+import { mkdirSync } from 'fs'
+import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, ROW_READ_MS, ROW_LIST_MAX_CHARS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
 
 const GROUP = '-1009'
 const BOT = 'MK_BrodyBot'
 const MONTY_ID = '111'
 const ROW = '20261210T120000Z-I01'
+/** The clock for every test: when Monty's post arrives. */
+const NOW = Date.parse('2026-12-12T12:00:00Z')
+const HOUR = 3_600_000
+const ago = (h: number) => new Date(NOW - h * HOUR).toISOString()
 const INTENTION = 'INTENTION: When I find that I told Monty something that was not so, or did not keep my word, I declare the breakdown and restore integrity in five steps.'
 
 type Run = BreakdownDeps['run']
@@ -40,7 +45,11 @@ function mine(over: Record<string, unknown> = {}): Record<string, unknown> {
   return { id: ROW, type: 'intention', principal: 'Grady', given_to: null, given_at: '2026-12-10T12:00:00Z', held_by: WORD_LINK, text: INTENTION, ...over }
 }
 
-function harness(opts: { tee?: TeeLine[]; run?: Run } = {}) {
+/**
+ * The bridge under test is BOT; `tee` is its own log, `others` the other bridges'
+ * logs on the host, `unread` the logs that could not be read.
+ */
+function harness(opts: { tee?: TeeLine[]; others?: TeeFile[]; unread?: string[]; run?: Run } = {}) {
   const logs: Record<string, unknown>[] = []
   const calls: { argv: string[]; ms: number; maxStdout?: number }[] = []
   // Every call is recorded once, by the one runner the bridge is handed.
@@ -52,10 +61,11 @@ function harness(opts: { tee?: TeeLine[]; run?: Run } = {}) {
   const deps: BreakdownDeps = {
     bot: () => BOT,
     agent: 'Grady',
-    readTee: () => opts.tee ?? [],
+    readTees: () => ({ files: [{ bot: BOT, lines: opts.tee ?? [] }, ...(opts.others ?? [])], unread: opts.unread ?? [] }),
     isMonty: id => id === MONTY_ID,
     run: trackedRun,
     log: e => { logs.push(e) },
+    now: () => NOW,
     stderr: () => {},
   }
   return { deps, logs, calls }
@@ -77,7 +87,7 @@ function post(over: Partial<BreakdownInput> = {}): BreakdownInput {
 // The bot's own last post in topic 38 is message 11, and Monty answers it at 12.
 const OWN_LAST: TeeLine[] = [
   { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 10, text: 'Monty: status?' },
-  { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.' },
+  { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.', ts: ago(1) },
 ]
 
 // --- the signal words -------------------------------------------------------------
@@ -164,13 +174,103 @@ test('target rule (b): this bot\'s own last post is the most recent before his m
 
 test('target rule (b): Monty\'s own earlier post in a burst is skipped; this bot\'s post before it is the target', async () => {
   const tee: TeeLine[] = [
-    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.' },
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.', ts: ago(1) },
     { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 12, from_id: MONTY_ID, text: 'ok' },
   ]
   const { deps, logs } = harness({ tee })
   const mark = await breakdownSignal(deps, post({ message_id: 13, text: 'you said it was closed' }))
   expect(logs[0]).toMatchObject({ target: true, rule: 'b', breakdown_of: 11, own_last_message_id: 11, row_id: ROW })
   expect(mark?.breakdown_of).toBe('11')
+})
+
+// --- the right agent: the latest post in the topic, from every bridge on the host ---------
+
+const WERNER_ID = '222'
+/** Werner's bridge posted message 12 in the topic, after this bot's message 11. Brody's log has no line for it. */
+const WERNER_LOG: TeeFile = { bot: 'MK_WernerBot', lines: [
+  { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 12, text: 'Werner: on it', ts: ago(0.5) },
+] }
+
+test('rule (b): the latest post is another bridge\'s, though this bot\'s own log has no line for it: this bridge is not the target', async () => {
+  const { deps, logs } = harness({ tee: OWN_LAST, others: [WERNER_LOG] })
+  expect(await breakdownSignal(deps, post({ message_id: 13 }))).toBeUndefined()
+  expect(logs[0]).toMatchObject({ target: false, rule: null, row_id: null, row_reason: null, top_message_id: 12, top_own: false, unread_logs: [] })
+})
+
+test('rule (b): the latest post another bridge wrote, received here as an inbound line, is not this bot\'s', async () => {
+  const brodyLog: TeeLine[] = [
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.', ts: ago(1) },
+    { dir: 'in', chat_id: GROUP, thread_id: 38, message_id: 12, from_id: WERNER_ID, text: 'Werner: on it', ts: ago(0.5) },
+  ]
+  const { deps, logs } = harness({ tee: brodyLog })
+  expect(await breakdownSignal(deps, post({ message_id: 13 }))).toBeUndefined()
+  expect(logs[0]).toMatchObject({ target: false, top_message_id: 12, top_own: false })
+})
+
+test('rule (b): the bridge whose own post is the latest in the topic, seen by every bridge, is the one target', async () => {
+  // The brief's msg 9567 shape: Maya posted last; Grady's and Werner's logs hold older posts.
+  const maya: TeeFile = { bot: 'MK_MayaBot', lines: [
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'Now playing: Roon.', ts: ago(2) },
+  ] }
+  const grady: TeeFile = { bot: 'MK_GradyBot', lines: [
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 9, text: 'Design note.', ts: ago(6 * 24) },
+  ] }
+  const werner: TeeFile = { bot: 'MK_WernerBot', lines: [
+    { dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 8, text: 'Old word.', ts: ago(21 * 24) },
+  ] }
+  const everyLog = [maya, grady, werner]
+  // Each bridge is handed the same host's logs; it is the one named by its own bot.
+  const asBot = (f: TeeFile, agent: string): BreakdownDeps => ({
+    ...harness().deps,
+    bot: () => f.bot,
+    agent,
+    readTees: () => ({ files: everyLog, unread: [] }),
+  })
+  const [mayaRun, gradyRun, wernerRun] = [asBot(maya, 'Maya'), asBot(grady, 'Grady'), asBot(werner, 'Werner')]
+  const seen = async (d: BreakdownDeps) => {
+    const logs: Record<string, unknown>[] = []
+    const mark = await breakdownSignal({ ...d, log: e => { logs.push(e) } }, post({ message_id: 13 }))
+    return { mark, log: logs[0] }
+  }
+  const m = await seen(mayaRun)
+  expect(m.log).toMatchObject({ target: true, rule: 'b', breakdown_of: 11, top_own: true, top_age_s: 2 * 3600 })
+  expect(m.mark?.breakdown_of).toBe('11')
+  expect((await seen(gradyRun)).log).toMatchObject({ target: false, rule: null, top_message_id: 11, top_own: false })
+  expect((await seen(wernerRun)).log).toMatchObject({ target: false, rule: null, top_message_id: 11, top_own: false })
+})
+
+test('rule (b): the bot\'s own last post 13 hours old is not a target; 11 hours is; 12 is', async () => {
+  const at = (h: number) => harness({ tee: [{ dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.', ts: ago(h) }] })
+  const old = at(13)
+  expect(await breakdownSignal(old.deps, post())).toBeUndefined()
+  expect(old.logs[0]).toMatchObject({ target: false, rule: null, top_own: true, top_age_s: 13 * 3600 })
+  const young = at(11)
+  expect((await breakdownSignal(young.deps, post()))?.breakdown_of).toBe('11')
+  expect(young.logs[0]).toMatchObject({ target: true, rule: 'b', top_age_s: 11 * 3600 })
+  const edge = at(12)
+  expect((await breakdownSignal(edge.deps, post()))?.breakdown_of).toBe('11')
+})
+
+test('rule (b): an own last post with no readable time is not a target', async () => {
+  const { deps, logs } = harness({ tee: [{ dir: 'out', chat_id: GROUP, thread_id: 38, message_id: 11, text: 'The row is closed.' }] })
+  expect(await breakdownSignal(deps, post())).toBeUndefined()
+  expect(logs[0]).toMatchObject({ target: false, top_own: true, top_age_s: null })
+})
+
+test('rule (b): one unreadable log is named in the log line, and the others decide', async () => {
+  const { deps, logs } = harness({ tee: OWN_LAST, unread: ['MK_WernerBot.jsonl'] })
+  const mark = await breakdownSignal(deps, post())
+  expect(mark?.breakdown_of).toBe('11')
+  expect(logs[0]).toMatchObject({ target: true, rule: 'b', unread_logs: ['MK_WernerBot.jsonl'] })
+  const none = harness({ tee: OWN_LAST, unread: ['MK_WernerBot.jsonl'], others: [WERNER_LOG] })
+  expect(await breakdownSignal(none.deps, post({ message_id: 13 }))).toBeUndefined()
+  expect(none.logs[0]).toMatchObject({ target: false, unread_logs: ['MK_WernerBot.jsonl'] })
+})
+
+test('rule (a) is unchanged by the other logs: a reply to this bot is the target whatever the latest post', async () => {
+  const { deps, logs } = harness({ tee: OWN_LAST, others: [WERNER_LOG] })
+  expect(await breakdownSignal(deps, post({ message_id: 13, reply_to_id: 11, reply_to_from: 'mk_brodybot' }))).toMatchObject({ breakdown_of: '11' })
+  expect(logs[0]).toMatchObject({ target: true, rule: 'a' })
 })
 
 test('target: another post as the latest before his leaves this bridge untargeted', async () => {
@@ -193,7 +293,7 @@ test('target: a post in another topic does not count', async () => {
 test('target: no signal, no log and no read of the post log', async () => {
   let read = 0
   const { deps, logs } = harness()
-  const counted: BreakdownDeps = { ...deps, readTee: () => { read++; return [] } }
+  const counted: BreakdownDeps = { ...deps, readTees: () => { read++; return { files: [], unread: [] } } }
   expect(await breakdownSignal(counted, post({ text: 'thanks, that works' }))).toBeUndefined()
   expect(logs).toHaveLength(0)
   expect(read).toBe(0)
@@ -474,13 +574,53 @@ test('runner cut: a multi-byte character split across pieces is kept whole, not 
 
 // --- the post log reader ----------------------------------------------------------
 
-test('post log: a bad line is skipped, a missing file is no posts', () => {
+test('post log: a bad line is skipped; a missing directory is no logs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'breakdown-tee-'))
-  const file = join(dir, 'bot.jsonl')
   const good = JSON.stringify({ dir: 'out', chat_id: GROUP, message_id: 1 })
-  writeFileSync(file, `${good}\nnot json\n${good}\n`)
-  expect(readTeeLines(file)).toHaveLength(2)
-  expect(readTeeLines(join(dir, 'absent.jsonl'))).toEqual([])
+  writeFileSync(join(dir, 'MK_BrodyBot.jsonl'), `${good}\nnot json\n${good}\n`)
+  expect(readTeeSet(dir)).toEqual({ files: [{ bot: 'MK_BrodyBot', lines: [JSON.parse(good), JSON.parse(good)] }], unread: [] })
+  expect(readTeeSet(join(dir, 'absent'))).toEqual({ files: [], unread: [] })
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('post log: every MK_*Bot.jsonl in the directory is read, and no other file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-tee-'))
+  const line = JSON.stringify({ dir: 'out', chat_id: GROUP, message_id: 1 })
+  for (const f of ['MK_BrodyBot.jsonl', 'MK_MayaBot.jsonl', 'breakdown-signals.jsonl', 'MK_BrodyBot.jsonl.bak', 'other.jsonl']) {
+    writeFileSync(join(dir, f), `${line}\n`)
+  }
+  expect(readTeeSet(dir).files.map(f => f.bot)).toEqual(['MK_BrodyBot', 'MK_MayaBot'])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('post log: a log is read from its last megabyte, whole lines only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-tee-'))
+  const file = join(dir, 'MK_BrodyBot.jsonl')
+  const lines: string[] = []
+  for (let i = 1; i <= 3000; i++) lines.push(JSON.stringify({ dir: 'out', chat_id: GROUP, message_id: i, text: 'x'.repeat(600) }))
+  writeFileSync(file, lines.join('\n') + '\n')
+  expect(TEE_TAIL_BYTES).toBe(1_048_576)
+  const tail = readTeeTail(file)
+  expect(tail.length).toBeLessThan(3000)
+  expect(tail.length).toBeGreaterThan(1000)
+  expect(tail[tail.length - 1].message_id).toBe(3000)
+  // The first line read is whole: the cut line is dropped, not parsed in part.
+  expect(tail[0].message_id).toBe(3000 - tail.length + 1)
+  // A file under the bound is read whole.
+  writeFileSync(file, lines.slice(0, 10).join('\n') + '\n')
+  expect(readTeeTail(file).map(l => l.message_id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('post log: a log that cannot be read is named as unread, and the others are read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-tee-'))
+  const line = JSON.stringify({ dir: 'out', chat_id: GROUP, message_id: 1 })
+  writeFileSync(join(dir, 'MK_BrodyBot.jsonl'), `${line}\n`)
+  // A directory where a log should be: it lists, and it cannot be read as a file.
+  mkdirSync(join(dir, 'MK_WernerBot.jsonl'))
+  const set = readTeeSet(dir)
+  expect(set.unread).toEqual(['MK_WernerBot.jsonl'])
+  expect(set.files.map(f => f.bot)).toEqual(['MK_BrodyBot'])
   rmSync(dir, { recursive: true, force: true })
 })
 
