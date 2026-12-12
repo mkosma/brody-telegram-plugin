@@ -175,7 +175,7 @@ function isMontyLine(deps: BreakdownDeps, e: TeeLine): boolean {
 }
 
 /** The posts in this chat and topic before Monty's, oldest first. Edits are not posts. */
-function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, message_id: number): TeeLine[] {
+export function priorPosts(tee: TeeLine[], chat_id: string, thread_id: number | null, message_id: number): TeeLine[] {
   return tee
     .filter(e => e && !e.edit && e.chat_id === chat_id && (e.thread_id ?? null) === thread_id
       && typeof e.message_id === 'number' && e.message_id < message_id)

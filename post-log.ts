@@ -3,6 +3,12 @@
  * receives, appended to a file of its own, ~/.agents/telegram-tee/<bot>.jsonl.
  * `tail-fleet-posts` (monty-ops) merges every bot's file into one timeline.
  *
+ * NOT ONLY POSTS. A reaction that was not handed to the session is one line
+ * (own-sent.ts, type "reaction"), and a button tap in a group is one line
+ * (tap-log.ts, type "tap"). Both name the message in a field other than
+ * `message_id` and the user in one other than `from_id`, so a reader that
+ * takes a post of his by those two fields passes them over.
+ *
  * Spec: agents/Grady/design/SPEC-bridge-tee-topic-gate-tag-relay-2026-11-09,
  * item 1.
  *

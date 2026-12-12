@@ -35,6 +35,7 @@ import { tapToast, type TapOutcome } from './tap-toast.ts'
 import { outboundLoader, spawnAndon, type Outbound } from './outbound-loader.ts'
 import type { PrivateChatExemption } from './outbound.ts'
 import { makeTee, teeInbound, safeTee, outEntry, isGroupChatId, isGroupChatType, TEE_DIR } from './post-log.ts'
+import { tapEntry, tapLabel, PERM_RE, OMF_RE, OPEN_RE } from './tap-log.ts'
 import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePostsFile, type HuddleDeps, type HuddlePlan, type HuddlePlanDeps } from './huddle.ts'
 import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
 import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
@@ -1075,13 +1076,29 @@ bot.on('callback_query:data', async ctx => {
   // tapped button in the keyboard takes `raw`, which is what the button holds.
   const raw = ctx.callbackQuery.data
   const { data } = splitSeparate(raw)
-  const permMatch = /^perm:(allow|deny|more):([a-km-z]{5})$/.exec(data)
+  const permMatch = PERM_RE.exec(data)
 
   // Button state (button-state.ts). The tapped message's keyboard as it is
   // now, and the edit that marks the tap in it.
   const tappedMarkup: Markup = ctx.callbackQuery.message && 'reply_markup' in ctx.callbackQuery.message
     ? ctx.callbackQuery.message.reply_markup as Markup
     : undefined
+
+  // The tap goes into the post log before any handler runs, frozen taps and
+  // private chats excepted (tap-log.ts). A failed write costs one stderr line.
+  const tapMsg = ctx.callbackQuery.message
+  const tapRow = tapMsg && tapEntry({
+    raw,
+    chat_type: tapMsg.chat.type,
+    chat_id: String(tapMsg.chat.id),
+    thread_id: 'message_thread_id' in tapMsg ? tapMsg.message_thread_id ?? null : null,
+    tap_on: tapMsg.message_id ?? null,
+    user_id: String(ctx.from.id),
+    label: tapLabel(raw, tappedMarkup),
+    allowed: loadAccess().allowFrom.includes(String(ctx.from.id)),
+  })
+  if (tapRow) safeTee(tee, tapRow)
+
   const markTap = () => markTapped(
     { edit: m => ctx.editMessageReplyMarkup({ reply_markup: m as never, ...exempt('tap-answer') }), stderr: s => process.stderr.write(s) },
     tappedMarkup, raw,
@@ -1193,7 +1210,7 @@ bot.on('callback_query:data', async ctx => {
   // is indistinguishable from broken and is worse, because it teaches him not
   // to trust the button. This path answers in milliseconds and does not care
   // whether a session is alive.
-  const omfMatch = /^omf:([0-9a-f]{6,16})$/.exec(data)
+  const omfMatch = OMF_RE.exec(data)
   if (omfMatch) {
     const accessOmf = loadAccess()
     if (!accessOmf.allowFrom.includes(String(ctx.from.id))) {
@@ -1230,7 +1247,7 @@ bot.on('callback_query:data', async ctx => {
   // fires obsidian-cli on mbp directly. Does NOT round-trip through Claude,
   // so it works whether or not a Brody session is alive and attentive.
   // Allowlist-gated like the rest of the callback path.
-  const openMatch = /^open:([^:]+):(.+)$/.exec(data)
+  const openMatch = OPEN_RE.exec(data)
   if (openMatch) {
     const accessOpen = loadAccess()
     const senderIdOpen = String(ctx.from.id)
