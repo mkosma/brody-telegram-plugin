@@ -213,7 +213,7 @@ test('private chat: the server and wake-check install the refusal on their API, 
   // The tools' gate is the shared one, and only unpin_message is wired with an exemption.
   expect(server).toContain('function assertAllowedChat(chat_id: string): void {\n  assertOutboundChat(loadAccess(), chat_id, ACCESS_CMD)\n}')
   expect(server.match(/assertOutboundChat\(loadAccess\(\), chat_id, ACCESS_CMD, '([a-z-]+)'\)/g)).toEqual(["assertOutboundChat(loadAccess(), chat_id, ACCESS_CMD, 'pin-release')"])
-  expect(server).toContain("return await runReact({ api: bot.api, assertAllowedChat }, args)")
+  expect(server).toContain("return await runReact({ api: bot.api, assertAllowedChat, marked: (chat_id, message_id) => markedByBridge(BREAKDOWN_LOG, botUsername, chat_id, message_id) }, args)")
   const named = (s: string) => [...s.matchAll(/exempt\('([^']+)'\)/g)].map(m => m[1])
   for (const n of [...named(server), ...named(wake)]) expect(Object.keys(PRIVATE_CHAT_EXEMPTIONS)).toContain(n)
   // Every row is used by a call site, so the table lists no way in that nothing takes.

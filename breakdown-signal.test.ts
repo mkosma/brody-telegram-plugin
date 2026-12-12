@@ -11,6 +11,7 @@ import { keepPiece, spawnOutput, type KeptOutput } from './invite-excuse.ts'
 import { mkdirSync } from 'fs'
 import { breakdownSignal, breakdownLine, signalsIn, readBreakdownRow, readTeeSet, readTeeTail, linksSignal, markedByBridge, ROW_READ_MS, ROW_LIST_MAX_CHARS, TEE_TAIL_BYTES, WORD_LINK, type BreakdownDeps, type BreakdownInput, type TeeFile, type TeeLine } from './breakdown-signal.ts'
 import { appendFileSync } from 'fs'
+import { runReact } from './outbound.ts'
 
 const GROUP = '-1009'
 const BOT = 'MK_BrodyBot'
@@ -691,4 +692,46 @@ test('marks: the file is read at each call, so a line written later marks at onc
 test('marks: with no bot name yet, nothing is marked', () => {
   const file = markFile([markLine()])
   expect(markedByBridge(file, '', GROUP, 900)).toBe(false)
+})
+
+// --- the reaction on a marked message (second build, item 1) --------------------------
+
+/** runReact with a recording API: returns the emoji Telegram was sent. */
+async function reactWith(emoji: string, marked?: (chat_id: string, message_id: number) => boolean): Promise<string> {
+  const sent: string[] = []
+  await runReact({
+    api: { setMessageReaction: async (_c, _m, r) => { sent.push(r[0].emoji); return true } },
+    assertAllowedChat: () => {},
+    marked,
+  }, { chat_id: GROUP, message_id: '900', emoji })
+  return sent.join(',')
+}
+
+test('reaction: a 👀 on a message this bridge marked is sent as ⚡', async () => {
+  const file = markFile([markLine()])
+  expect(await reactWith('👀', (c, m) => markedByBridge(file, BOT, c, m))).toBe('⚡')
+})
+
+test('reaction: a 👀 on a message this bridge did not mark is sent as 👀', async () => {
+  const file = markFile([markLine({ message_id: 901 })])
+  expect(await reactWith('👀', (c, m) => markedByBridge(file, BOT, c, m))).toBe('👀')
+  expect(await reactWith('👀')).toBe('👀')
+})
+
+test('reaction: a 👍 on a marked message is sent as 👍', async () => {
+  const file = markFile([markLine()])
+  expect(await reactWith('👍', (c, m) => markedByBridge(file, BOT, c, m))).toBe('👍')
+})
+
+test('reaction: a line that names another bot, or target false, does not turn a 👀 into ⚡', async () => {
+  const other = markFile([markLine({ bot: 'MK_VeraBot' })])
+  const untargeted = markFile([markLine({ target: false, rule: null })])
+  expect(await reactWith('👀', (c, m) => markedByBridge(other, BOT, c, m))).toBe('👀')
+  expect(await reactWith('👀', (c, m) => markedByBridge(untargeted, BOT, c, m))).toBe('👀')
+})
+
+test('reaction: an unreadable breakdown log sends 👀 as given', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'breakdown-marks-'))
+  expect(await reactWith('👀', (c, m) => markedByBridge(dir, BOT, c, m))).toBe('👀')
+  expect(await reactWith('👀', (c, m) => markedByBridge(join(dir, 'absent.jsonl'), BOT, c, m))).toBe('👀')
 })

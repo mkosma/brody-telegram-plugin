@@ -704,14 +704,23 @@ export type ReactApi = {
 
 /** The react tool. Gated like every outbound tool: never into a private chat (part 1). */
 export async function runReact(
-  deps: { api: ReactApi; assertAllowedChat: (chat_id: string) => void },
+  deps: {
+    api: ReactApi
+    assertAllowedChat: (chat_id: string) => void
+    /** Did this bridge mark the message with a breakdown signal (breakdown-signal.ts, markedByBridge)? */
+    marked?: (chat_id: string, message_id: number) => boolean
+  },
   args: Record<string, unknown>,
 ): Promise<{ content: Array<{ type: 'text'; text: string }> }> {
   const chat_id = args.chat_id as string
   deps.assertAllowedChat(chat_id)
-  await deps.api.setMessageReaction(chat_id, Number(args.message_id), [
-    { type: 'emoji', emoji: args.emoji as string },
-  ])
+  const message_id = Number(args.message_id)
+  // One reaction per message, and the bridge never reacts on its own. So on a message
+  // the bridge marked, the agent's 👀 is sent as ⚡: an agent has read it, and the signal
+  // fired. Any other emoji goes as sent.
+  const emoji = args.emoji as string
+  const sent = emoji === '👀' && deps.marked?.(chat_id, message_id) ? '⚡' : emoji
+  await deps.api.setMessageReaction(chat_id, message_id, [{ type: 'emoji', emoji: sent }])
   return { content: [{ type: 'text', text: 'reacted' }] }
 }
 
