@@ -106,15 +106,17 @@ test('tap log: a tee that throws does not stop the tap', () => {
 
 // --- the readers ----------------------------------------------------------------
 
-const tapLine = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
-  ...(row({ raw: 'yes' }) as Record<string, unknown>), bot: PEER, ...over,
+// A tap row as this bridge's own tee writes it, as a peer's log would hold it.
+const tapLine = (over: Partial<typeof base> = {}): Record<string, unknown> => ({
+  ...(tapEntry({ ...base, ...over, raw: 'yes' }, NOW) as Record<string, unknown>), bot: PEER,
 })
 
 test('readers: deliverPeerPosts gives no post for a tap row, from either host\'s log', () => {
   const notified: unknown[] = []
   const deps: PeerDeps = {
     ownBot: () => BOT,
-    groups: () => ({ [GROUP]: { requireMention: false, allowFrom: [] } as never }),
+    // Present in topic 40: the thread entry is requireMention:false (peer-posts.ts).
+    groups: () => ({ [GROUP]: { requireMention: true, allowFrom: [], threads: { '40': { requireMention: false } } } }),
     seen: new SeenPosts(undefined, () => NOW.getTime()),
     limiter: new PeerLimiter(10, () => NOW.getTime()),
     notify: e => notified.push(e),
@@ -122,9 +124,13 @@ test('readers: deliverPeerPosts gives no post for a tap row, from either host\'s
     now: () => NOW.getTime(),
     stderr: () => {},
   }
+  // The control: a peer's own post in the same topic is delivered, so the
+  // deps reach the delivery path and the tap rows below are refused there.
+  const peerPost: PeerRecord = { ts: NOW.toISOString(), dir: 'out', bot: PEER, chat_id: GROUP, thread_id: 40, message_id: 4001, reply_to: null, text: 'a post', edit: false }
+  expect(deliverPeerPosts(deps, [peerPost])).toEqual([{ key: `${GROUP}:4001`, bot: PEER, delivered: true }])
   expect(deliverPeerPosts(deps, [tapLine() as PeerRecord])).toEqual([])
-  expect(deliverPeerPosts(deps, [tapLine({ ts: NOW.toISOString(), chat_id: GROUP }) as PeerRecord])).toEqual([])
-  expect(notified).toEqual([])
+  expect(deliverPeerPosts(deps, [tapLine({ tap_on: 3002 }) as PeerRecord])).toEqual([])
+  expect(notified.length).toBe(1)
 })
 
 test('readers: the breakdown module\'s priorPosts does not count a tap row as a post before his', () => {
