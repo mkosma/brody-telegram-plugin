@@ -519,3 +519,29 @@ test('a wait named by the short spelling settles the post that carries the long 
   expect(r.edits.map(e => e.message_id).sort()).toEqual([ASK, 9800])
   expect(r.edits.find(e => e.message_id === 9800)!.text).toBe(`Pending ${ASK_LINK}${SUFFIX}\nKeep`)
 })
+
+// --- a pointing post whatever bot sent the ask ----------------------------------------
+
+test('a pointing post of this bot is struck when the ask is another bot\'s: the asking post is not in this log', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}\nKeep` })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [point] })
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.edits).toHaveLength(1)
+  expect(r.edits[0]).toMatchObject({ message_id: 9800, text: `Pending ${ASK_LINK}${SUFFIX}\nKeep` })
+  expect(r.logged[0]).toMatchObject({ status: 'done', edited: [{ message_id: 9800, role: 'pointing' }] })
+  expect(r.logged[0].why).toBe('no post of this bot is named by the link or the yes_link')
+})
+
+test('a post sent before the ask it names is not touched: a pointing post is one sent after its ask', async () => {
+  const earlier = out(9700, { ts: '2026-12-12T20:30:00.000Z', rendered: `Early ${ASK_LINK}` })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), earlier] })
+  await sweepSettled(r.deps)
+  expect(r.edits.map(e => e.message_id)).toEqual([ASK])
+})
+
+test('a wait opened after its pointing post was sent still strikes the post, which is ordered by message id', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}` })
+  const r = rig({ waits: [closed('W1', 'kept', { given_at: '2026-12-12T21:00:00Z' })], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  expect(r.edits.find(e => e.message_id === 9800)?.text).toBe(`Pending ${ASK_LINK}${SUFFIX}`)
+})

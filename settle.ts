@@ -366,11 +366,6 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   const left: Array<Record<string, unknown>> = []
   const already: Array<Record<string, unknown>> = []
 
-  if (askPosts.size === 0) {
-    log({ status: 'done', edited, left, already, why: 'no post of this bot is named by the link or the yes_link' })
-    return 'done'
-  }
-
   let time: string
   try {
     time = fleetTime(row.disposed_at!, await c.zone())
@@ -409,19 +404,20 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   }
 
   // 2. The pointing posts: this bot's, sent since the wait was opened, carrying a link to the ask.
-  const askChats = new Set([...askPosts.values()].map(p => p.chat_id))
-  const opened = ms(row.given_at)
+  // A pointing post is in the chat of an ask and sent after it: its message id is the higher. The asking
+  // post may be another bot's, so this runs whether or not this bot holds the ask.
+  const askChats = new Set(askUrls.map(u => parseLink(u)!.chat_id))
+  const sentAfterAsk = (post: Post, u: string) => post.message_id > parseLink(u)!.message_id
   for (const post of index.values()) {
-    if (!askChats.has(post.chat_id) || askPosts.has(`${post.chat_id}/${post.message_id}`)) continue
-    if (!(ms(post.sent_ts) >= opened)) continue
+    if (!askChats.has(post.chat_id) || askPosts.has(messageKey(post.chat_id, post.message_id))) continue
     const rendered = post.latest.rendered
     if (typeof rendered !== 'string') {
       // Without Telegram's text the post's links cannot be seen: counted, and left alone.
-      if (askUrls.some(u => String(post.latest.text ?? '').includes(u))) left.push({ message_id: post.message_id, role: 'pointing', why: 'logged without Telegram\'s text' })
+      if (askUrls.some(u => sentAfterAsk(post, u) && linkRanges(String(post.latest.text ?? ''), [], u).length > 0)) left.push({ message_id: post.message_id, role: 'pointing', why: 'logged without Telegram\'s text' })
       continue
     }
     const ents = entitiesOf(post)
-    const own = askUrls.filter(u => linkRanges(rendered, ents, u).length > 0)
+    const own = askUrls.filter(u => sentAfterAsk(post, u) && linkRanges(rendered, ents, u).length > 0)
     if (own.length === 0) continue
     const why = editBlock(post, row)
     if (why) { left.push({ message_id: post.message_id, role: 'pointing', why }); continue }
@@ -479,7 +475,8 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     }
   }
 
-  log({ status: 'done', edited, left, already })
+  const noAsk = askPosts.size === 0 ? { why: 'no post of this bot is named by the link or the yes_link' } : {}
+  log({ status: 'done', edited, left, already, ...noAsk })
   return 'done'
 }
 
