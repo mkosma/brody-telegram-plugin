@@ -1,0 +1,585 @@
+/**
+ * Settled asks are crossed out: when Monty answers a question the fleet asked
+ * him in a group, the post that asked is marked, and the posts that point to
+ * it are struck through.
+ *
+ * Spec: agents/Grady/design/BRIEF-a-settled-ask-is-crossed-out-2026-12-12.md
+ * (agents 566e41a0), with its Corrections, which replace the brief where they
+ * differ. Monty, FLEET 9647 msg 9775 (2026-12-12): "I hate seeing asks for my
+ * attention on things I've already done."
+ *
+ * WHAT IS SO. An open question for him is a wait in promise-store, given to
+ * Monty, with a `link` and a `yes_link` to the post that asked. Whoever hears
+ * his answer closes the wait. Closing it changes no post, so this sweep does
+ * it, in the bridge that owns the post: only a bot can edit its own posts.
+ *
+ * THE RULES.
+ *   - the sweep runs every SETTLE_SWEEP_MS, beside the pin sweep;
+ *   - the first run ever starts at now: no old post is touched;
+ *   - a wait closed `kept` leaves "✓ Answered 5:05p" and one closed `declined`
+ *     leaves "✓ Withdrawn 5:05p". `deferred` and `broken` do nothing. The time
+ *     is his local time from disposed_at;
+ *   - the asking post keeps its text, gains the line on a line of its own at
+ *     the top, and loses its untapped buttons. A post a tap already marked, or
+ *     one with separate questions, is left alone;
+ *   - a pointing post (this bot's, sent since the wait was opened, carrying a
+ *     link to the ask) has only the lines that carry that link struck through,
+ *     with the words after each, not struck. Its buttons go only once every
+ *     ask it points to is settled;
+ *   - nothing else about a post changes. The edit is built from the post log's
+ *     Telegram text and entities, never from the markdown the agent wrote;
+ *   - a line is never added twice; a post an agent edited after the answer is
+ *     the agent's, and the sweep does not touch it;
+ *   - a Telegram error that is not "not modified" or "message to edit not
+ *     found" leaves the row for the next sweep, and the cursor does not pass it.
+ *
+ * Kept out of server.ts because importing server.ts starts the bot.
+ */
+
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { homedir } from 'os'
+import { dirname, join } from 'path'
+import { CHECK, SEPARATE_MARK, isFrozen, splitSeparate } from './button-state.ts'
+import { isGroupChatId, outEntry, type Tee } from './post-log.ts'
+import type { OutputRunner } from './invite-excuse.ts'
+
+export const SETTLE_SWEEP_MS = 2 * 60 * 1000
+export const SETTLE_LOG = process.env.TELEGRAM_SETTLE_LOG ?? join(homedir(), '.claude', 'logs', 'settle-sweep.jsonl')
+/** The zone when resolve-monty-tz fails, as its other callers take it. */
+export const FALLBACK_ZONE = 'America/Chicago'
+
+export type Ent = { type: string; offset: number; length: number; [k: string]: unknown }
+export type Button = Record<string, unknown>
+export type Keyboard = Button[][]
+
+/** A wait row as promise-store's `list --all --type wait --given-to Monty` writes it, as far as this module reads it. */
+export type WaitRow = {
+  id: string
+  type?: string
+  given_to?: string
+  given_at?: string | null
+  disposition?: string | null
+  disposed_at?: string | null
+  link?: string | null
+  yes_link?: string | null
+  _table?: string
+}
+
+export type WaitRead = { ok: true; rows: WaitRow[] } | { ok: false; detail: string }
+
+/** The cursor is the disposed_at of the last row handled; `done` names the rows handled at exactly that time. */
+export type SettleState = { cursor: string; done: string[] }
+export type SettleStore = { load: () => SettleState | undefined; save: (s: SettleState) => void }
+
+export type SettleDeps = {
+  /** This bridge's bot username, or undefined before polling has learned it. */
+  bot: () => string | undefined
+  /** Every wait on Monty, open and closed, from promise-store. */
+  readWaits: () => Promise<WaitRead>
+  /** This bot's post log, oldest first. undefined when a line cannot be read. */
+  readPostLines: (bot: string) => Array<Record<string, unknown>> | undefined
+  /** editMessageText on a group post. Resolves with Telegram's answer, and throws Telegram's error. */
+  edit: (chat_id: string, message_id: number, text: string, other: Record<string, unknown>) => Promise<unknown>
+  /** The zone Monty is in, from resolve-monty-tz. Never throws. */
+  zone: () => Promise<string>
+  store: SettleStore
+  /** The post log, to record each edit the way the bridge records its other edits. */
+  tee?: Tee
+  /** One line per row handled: the wait, the posts edited, and what was left alone and why. */
+  log: (line: Record<string, unknown>) => void
+  stderr: (s: string) => void
+  now?: () => Date
+}
+
+export type SweepStatus = 'bot-unknown' | 'first-run' | 'unread' | 'idle' | 'done' | 'retry'
+export type SweepReport = { status: SweepStatus; rows: number }
+
+// --- pure helpers -----------------------------------------------------------------
+
+/** A t.me link to a message in a supergroup or a topic: `https://t.me/c/<id>[/<topic>]/<message>`. */
+export function parseLink(url: unknown): { chat_id: string; thread_id: number | null; message_id: number } | undefined {
+  if (typeof url !== 'string') return undefined
+  const m = /^https:\/\/t\.me\/c\/(\d+)\/(?:(\d+)\/)?(\d+)$/.exec(url)
+  if (!m) return undefined
+  return { chat_id: `-100${m[1]}`, thread_id: m[2] ? Number(m[2]) : null, message_id: Number(m[3]) }
+}
+
+/** Whether a link names this message in this chat. */
+export function linkNames(url: unknown, chat_id: string, message_id: number): boolean {
+  const p = parseLink(url)
+  return p !== undefined && p.chat_id === chat_id && p.message_id === message_id
+}
+
+/** His local time in the fleet's form, `5:05p`, in the zone given. */
+export function fleetTime(iso: string, zone: string): string {
+  const d = new Date(iso)
+  const fmt = (tz: string) => new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hourCycle: 'h23' })
+  let parts: Intl.DateTimeFormatPart[]
+  try {
+    parts = fmt(zone).formatToParts(d)
+  } catch {
+    parts = fmt(FALLBACK_ZONE).formatToParts(d)
+  }
+  const h = Number(parts.find(p => p.type === 'hour')?.value)
+  const m = String(Number(parts.find(p => p.type === 'minute')?.value)).padStart(2, '0')
+  return `${h % 12 || 12}:${m}${h < 12 ? 'a' : 'p'}`
+}
+
+/** The words a closed wait leaves on its post: undefined for a disposition that leaves none. */
+export function settleWord(disposition: string | null | undefined, time: string): string | undefined {
+  if (disposition === 'kept') return `${CHECK}Answered ${time}`
+  if (disposition === 'declined') return `${CHECK}Withdrawn ${time}`
+  return undefined
+}
+
+/** Where each line of a text begins and ends, in UTF-16 units. */
+export function lineSpans(text: string): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = []
+  let start = 0
+  for (;;) {
+    const nl = text.indexOf('\n', start)
+    out.push({ start, end: nl < 0 ? text.length : nl })
+    if (nl < 0) return out
+    start = nl + 1
+  }
+}
+
+/**
+ * Where a link is in a text: each plain occurrence of its URL (not the start of
+ * a longer number), and each text_link entity that points at it.
+ */
+export function linkRanges(text: string, entities: Ent[], url: string): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = []
+  let i = text.indexOf(url)
+  while (i >= 0) {
+    const end = i + url.length
+    if (!/\d/.test(text.charAt(end))) out.push({ start: i, end })
+    i = text.indexOf(url, i + 1)
+  }
+  for (const e of entities) {
+    if (e.type === 'text_link' && e.url === url) out.push({ start: e.offset, end: e.offset + e.length })
+  }
+  return out
+}
+
+export type Insert = { at: number; text: string }
+
+/**
+ * The text with `inserts` put in (each at an offset of the old text), every
+ * entity moved to match, and a strikethrough over each `strikes` range. An
+ * entity that starts where an insert goes moves past it; one that ends there
+ * does not take the inserted words in.
+ */
+export function rebuild(
+  text: string,
+  entities: Ent[],
+  inserts: Insert[],
+  strikes: Array<{ start: number; end: number }>,
+): { text: string; entities: Ent[] } {
+  const ins = inserts.map((x, n) => ({ ...x, n })).sort((a, b) => a.at - b.at || a.n - b.n)
+  let out = ''
+  let last = 0
+  for (const i of ins) {
+    out += text.slice(last, i.at) + i.text
+    last = i.at
+  }
+  out += text.slice(last)
+  const mapStart = (x: number) => x + ins.reduce((s, i) => s + (i.at <= x ? i.text.length : 0), 0)
+  const mapEnd = (x: number) => x + ins.reduce((s, i) => s + (i.at < x ? i.text.length : 0), 0)
+  const moved = entities.map(e => {
+    const s = mapStart(e.offset)
+    return { ...e, offset: s, length: mapEnd(e.offset + e.length) - s }
+  })
+  const struck = strikes.map(k => {
+    const s = mapStart(k.start)
+    return { type: 'strikethrough', offset: s, length: mapEnd(k.end) - s }
+  })
+  return { text: out, entities: [...moved, ...struck] }
+}
+
+/** The keyboard as the log keeps it, with the copy mark taken off: the markup Telegram is given back. */
+export function restoreMarkup(keyboard: Keyboard): { inline_keyboard: Keyboard } {
+  return { inline_keyboard: keyboard.map(row => row.map(({ copy: _mark, ...b }) => b)) }
+}
+
+const buttonsOf = (k: Keyboard): Button[] => k.flat()
+export const hasCopy = (k: Keyboard): boolean => buttonsOf(k).some(b => b.copy === true)
+export const hasSeparate = (k: Keyboard): boolean =>
+  buttonsOf(k).some(b => typeof b.callback_data === 'string' && b.callback_data.startsWith(SEPARATE_MARK))
+export const hasTapped = (k: Keyboard): boolean =>
+  buttonsOf(k).some(b => (typeof b.text === 'string' && b.text.startsWith(CHECK))
+    || (typeof b.callback_data === 'string' && isFrozen(splitSeparate(b.callback_data).data)))
+
+/** A wait is open until it has a disposition. `deferred` is a not-now, and still open. */
+export const isOpen = (w: WaitRow): boolean => !w.disposition || w.disposition === 'deferred'
+const isSettledWord = (w: WaitRow): boolean => w.disposition === 'kept' || w.disposition === 'declined'
+const ms = (iso: string | null | undefined): number => (iso ? Date.parse(iso) : NaN)
+
+// --- the post log, indexed -------------------------------------------------------------
+
+/** One post of this bot: when it was sent, and its latest log line (the post as it now stands). */
+export type Post = {
+  chat_id: string
+  message_id: number
+  thread_id: number | null
+  sent_ts: string
+  latest: Record<string, unknown>
+}
+
+/** The out lines of this bot's log in group chats, one Post per message. A later line replaces the post's latest. */
+export function indexPosts(lines: Array<Record<string, unknown>>): Map<string, Post> {
+  const posts = new Map<string, Post>()
+  for (const e of lines) {
+    if (e.dir !== 'out' || typeof e.message_id !== 'number' || typeof e.chat_id !== 'string') continue
+    if (!isGroupChatId(e.chat_id)) continue
+    const key = `${e.chat_id}/${e.message_id}`
+    const prior = posts.get(key)
+    posts.set(key, {
+      chat_id: e.chat_id,
+      message_id: e.message_id,
+      thread_id: (e.thread_id as number | null | undefined) ?? null,
+      sent_ts: prior?.sent_ts ?? String(e.ts),
+      latest: e,
+    })
+  }
+  return posts
+}
+
+const keyboardOf = (p: Post): Keyboard => (Array.isArray(p.latest.keyboard) ? p.latest.keyboard as Keyboard : [])
+const entitiesOf = (p: Post): Ent[] => (Array.isArray(p.latest.entities) ? p.latest.entities as Ent[] : [])
+
+// --- the sweep ----------------------------------------------------------------------------
+
+type Plan = {
+  chat_id: string
+  message_id: number
+  thread_id: number | null
+  role: 'ask' | 'pointing'
+  text: string
+  entities: Ent[]
+  markup: { inline_keyboard: Keyboard }
+}
+
+/**
+ * One pass: the waits closed since the cursor, oldest first. Stops at the first
+ * row that must be tried again. It rejects only when the state cannot be written.
+ */
+export async function sweepSettled(deps: SettleDeps): Promise<SweepReport> {
+  const now = (deps.now ?? (() => new Date()))()
+  const bot = deps.bot()
+  if (!bot) return { status: 'bot-unknown', rows: 0 }
+
+  let state: SettleState | undefined
+  try {
+    state = deps.store.load()
+  } catch (e) {
+    deps.stderr(`settle: the sweep's state cannot be read, tried again next sweep: ${e}\n`)
+    return { status: 'unread', rows: 0 }
+  }
+  if (!state) {
+    deps.store.save({ cursor: now.toISOString(), done: [] })
+    return { status: 'first-run', rows: 0 }
+  }
+  const start: SettleState = state
+
+  const read = await deps.readWaits()
+  if (!read.ok) {
+    deps.stderr(`settle: the waits could not be read, tried again next sweep: ${read.detail}\n`)
+    return { status: 'unread', rows: 0 }
+  }
+  const waits = read.rows.filter(r => (r._table ?? 'records') === 'records' && r.type === 'wait' && r.given_to === 'Monty')
+  const pending = waits
+    .filter(r => r.disposition && r.disposed_at)
+    .filter(r => ms(r.disposed_at) > ms(start.cursor) || (ms(r.disposed_at) === ms(start.cursor) && !start.done.includes(r.id)))
+    .sort((a, b) => ms(a.disposed_at) - ms(b.disposed_at) || a.id.localeCompare(b.id))
+  if (pending.length === 0) return { status: 'idle', rows: 0 }
+
+  // The post log and the zone are read at most once a sweep, and only when a row needs them.
+  let lines: Array<Record<string, unknown>> | undefined
+  let linesRead = false
+  let zone: string | undefined
+  const zoneNow = async () => (zone ??= await deps.zone())
+  let handled = 0
+
+  let current: SettleState = start
+  for (const row of pending) {
+    if (!linesRead && settleWord(row.disposition, '') !== undefined) {
+      linesRead = true
+      lines = deps.readPostLines(bot)
+    }
+    const result = await settleRow({ row, waits, bot, deps, lines: () => lines, zone: zoneNow })
+    if (result === 'retry') return { status: 'retry', rows: handled }
+    handled++
+    // The cursor moves only past a row that is handled, so a restart redoes at most the row in hand,
+    // and a redone row finds its line already there.
+    const t = ms(row.disposed_at)
+    const before = ms(current.cursor)
+    current = { cursor: new Date(t).toISOString(), done: t === before ? [...current.done, row.id] : [row.id] }
+    deps.store.save(current)
+  }
+  return { status: 'done', rows: handled }
+}
+
+type RowCtx = {
+  row: WaitRow
+  waits: WaitRow[]
+  bot: string
+  deps: SettleDeps
+  lines: () => Array<Record<string, unknown>> | undefined
+  zone: () => Promise<string>
+}
+
+async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
+  const { row, waits, deps } = c
+  const log = (fields: Record<string, unknown>) =>
+    deps.log({ ts: (deps.now ?? (() => new Date()))().toISOString(), wait: row.id, disposition: row.disposition ?? null, bot: c.bot, ...fields })
+
+  if (settleWord(row.disposition, '') === undefined) {
+    log({ status: 'done', edited: [], left: [], already: [], why: 'nothing is written for this disposition' })
+    return 'done'
+  }
+
+  const posts = c.lines()
+  if (posts === undefined) {
+    log({ status: 'retry', why: 'the post log could not be read' })
+    return 'retry'
+  }
+  const index = indexPosts(posts)
+  const askUrls = [row.link, row.yes_link].filter((u): u is string => parseLink(u) !== undefined)
+  const askPosts = new Map<string, Post>()
+  for (const u of askUrls) {
+    const p = parseLink(u)!
+    const post = index.get(`${p.chat_id}/${p.message_id}`)
+    if (post) askPosts.set(`${post.chat_id}/${post.message_id}`, post)
+  }
+  const edited: Array<Record<string, unknown>> = []
+  const left: Array<Record<string, unknown>> = []
+  const already: Array<Record<string, unknown>> = []
+
+  if (askPosts.size === 0) {
+    log({ status: 'done', edited, left, already, why: 'no post of this bot is named by the link or the yes_link' })
+    return 'done'
+  }
+
+  let time: string
+  try {
+    time = fleetTime(row.disposed_at!, await c.zone())
+  } catch (e) {
+    log({ status: 'retry', why: `the zone could not be read: ${e}` })
+    return 'retry'
+  }
+  const word = settleWord(row.disposition, time)!
+
+  // An ask is settled when every wait that names it is closed kept or declined.
+  const settled = (url: string) => {
+    const named = waits.filter(w => w.link === url || w.yes_link === url)
+    return named.length > 0 && named.every(isSettledWord)
+  }
+  const plans: Plan[] = []
+
+  // 1. The asking post: marked at the top, untapped buttons removed.
+  for (const post of askPosts.values()) {
+    const others = waits.filter(w => w.id !== row.id && isOpen(w) && (linkNames(w.link, post.chat_id, post.message_id) || linkNames(w.yes_link, post.chat_id, post.message_id)))
+    if (others.length > 0) {
+      left.push({ message_id: post.message_id, role: 'ask', why: 'another open wait names this post' })
+      continue
+    }
+    const why = editBlock(post, row)
+    if (why) { left.push({ message_id: post.message_id, role: 'ask', why }); continue }
+    if (String(post.latest.rendered).split('\n')[0].startsWith(CHECK)) {
+      already.push({ message_id: post.message_id, role: 'ask' })
+      continue
+    }
+    const keyboard = keyboardOf(post)
+    if (hasSeparate(keyboard)) { left.push({ message_id: post.message_id, role: 'ask', why: 'separate questions: rows_are_separate_questions' }); continue }
+    if (hasTapped(keyboard)) { left.push({ message_id: post.message_id, role: 'ask', why: 'already marked by a tap' }); continue }
+    const built = rebuild(String(post.latest.rendered), entitiesOf(post), [{ at: 0, text: `${word}\n` }], [])
+    plans.push({ chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'ask', text: built.text, entities: built.entities, markup: { inline_keyboard: [] } })
+  }
+
+  // 2. The pointing posts: this bot's, sent since the wait was opened, carrying a link to the ask.
+  const askChats = new Set([...askPosts.values()].map(p => p.chat_id))
+  const opened = ms(row.given_at)
+  for (const post of index.values()) {
+    if (!askChats.has(post.chat_id) || askPosts.has(`${post.chat_id}/${post.message_id}`)) continue
+    if (!(ms(post.sent_ts) >= opened)) continue
+    const rendered = post.latest.rendered
+    if (typeof rendered !== 'string') {
+      // Without Telegram's text the post's links cannot be seen: counted, and left alone.
+      if (askUrls.some(u => String(post.latest.text ?? '').includes(u))) left.push({ message_id: post.message_id, role: 'pointing', why: 'logged without Telegram\'s text' })
+      continue
+    }
+    const ents = entitiesOf(post)
+    const own = askUrls.filter(u => linkRanges(rendered, ents, u).length > 0)
+    if (own.length === 0) continue
+    const why = editBlock(post, row)
+    if (why) { left.push({ message_id: post.message_id, role: 'pointing', why }); continue }
+    const ranges = own.flatMap(u => linkRanges(rendered, ents, u))
+    const needs = lineSpans(rendered)
+      .filter(s => ranges.some(r => r.start < s.end && r.end > s.start))
+      .filter(s => !rendered.slice(s.start, s.end).endsWith(` ${word}`))
+    if (needs.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
+    // Every ask this post points to, as the wait rows name them.
+    const pointedTo = [...new Set(waits.flatMap(w => [w.link, w.yes_link]))]
+      .filter((u): u is string => parseLink(u) !== undefined && linkRanges(rendered, ents, u).length > 0)
+    const allSettled = pointedTo.every(settled)
+    const keyboard = keyboardOf(post)
+    if (!allSettled && hasCopy(keyboard)) {
+      left.push({ message_id: post.message_id, role: 'pointing', why: 'a copy button, and an ask it points to is open: its keyboard could not be put back' })
+      continue
+    }
+    const built = rebuild(rendered, ents, needs.map(s => ({ at: s.end, text: ` ${word}` })), needs.map(s => ({ start: s.start, end: s.end })))
+    plans.push({
+      chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'pointing',
+      text: built.text, entities: built.entities,
+      markup: allSettled ? { inline_keyboard: [] } : restoreMarkup(keyboard),
+    })
+  }
+
+  // 3. The edits. A Telegram error other than the two ends is tried again on the next sweep.
+  for (const plan of plans) {
+    let answer: unknown
+    try {
+      answer = await deps.edit(plan.chat_id, plan.message_id, plan.text, { entities: plan.entities, reply_markup: plan.markup })
+    } catch (e) {
+      const why = describe(e)
+      if (/message is not modified/i.test(why)) { already.push({ message_id: plan.message_id, role: plan.role, why: 'Telegram: not modified' }); continue }
+      if (/message to edit not found/i.test(why)) { left.push({ message_id: plan.message_id, role: plan.role, why: 'Telegram: message to edit not found' }); continue }
+      deps.stderr(`settle: edit of message ${plan.message_id} failed, tried again next sweep: ${why}\n`)
+      log({ status: 'retry', why: `edit of message ${plan.message_id} failed: ${why}`, edited, left, already })
+      return 'retry'
+    }
+    edited.push({ message_id: plan.message_id, role: plan.role })
+    // The record holds the post as Telegram now has it, from its answer to the edit.
+    const a = answer && typeof answer === 'object' ? answer as { text?: unknown; entities?: unknown } : undefined
+    if (deps.tee && typeof a?.text === 'string') {
+      deps.tee({
+        ...outEntry({
+          chat_id: plan.chat_id, thread_id: plan.thread_id ?? undefined, message_id: plan.message_id,
+          text: a.text, edit: true, reply_markup: plan.markup,
+          rendered: a.text, entities: Array.isArray(a.entities) ? a.entities as unknown[] : [],
+        }),
+        settled_by: row.id,
+      })
+    }
+  }
+
+  log({ status: 'done', edited, left, already })
+  return 'done'
+}
+
+/**
+ * Why this post may not be edited for this row, or undefined when it may. An
+ * agent's edit after the answer is the agent's text, and wins.
+ */
+function editBlock(post: Post, row: WaitRow): string | undefined {
+  if (typeof post.latest.rendered !== 'string') return 'logged without Telegram\'s text, so it cannot be edited from the log'
+  if (post.latest.settled_by === undefined && ms(String(post.latest.ts)) > ms(row.disposed_at)) {
+    return 'an agent edited it after the answer: its text wins'
+  }
+  return undefined
+}
+
+function describe(e: unknown): string {
+  return (e as { description?: string })?.description ?? (e instanceof Error ? e.message : String(e))
+}
+
+// --- production readers and writers ---------------------------------------------------
+
+/** The sweep's state, one JSON file. Absent is the first run; a file that cannot be read throws. */
+export function fileSettleStore(file: string): SettleStore {
+  return {
+    load: () => {
+      let raw: string
+      try {
+        raw = readFileSync(file, 'utf8')
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        throw e
+      }
+      const d = JSON.parse(raw) as Partial<SettleState>
+      if (typeof d.cursor !== 'string' || !Array.isArray(d.done)) throw new Error('the state has no cursor')
+      return { cursor: d.cursor, done: d.done.map(String) }
+    },
+    save: s => {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+      const tmp = `${file}.tmp`
+      writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 })
+      renameSync(tmp, file)
+    },
+  }
+}
+
+/**
+ * This bot's post log (post-log.ts): the rotated generation, then the current
+ * file. A line that does not parse fails the whole read. A partial last line is
+ * a write in progress, and an older copy of a post is the wrong thing to edit from.
+ */
+export function readPostLogLines(dir: string, bot: string, read: (f: string) => string = f => readFileSync(f, 'utf8')): Array<Record<string, unknown>> | undefined {
+  const out: Array<Record<string, unknown>> = []
+  for (const f of [join(dir, `${bot}.jsonl.1`), join(dir, `${bot}.jsonl`)]) {
+    let raw: string
+    try {
+      raw = read(f)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue
+      return undefined
+    }
+    for (const l of raw.split('\n')) {
+      if (!l.trim()) continue
+      try {
+        out.push(JSON.parse(l) as Record<string, unknown>)
+      } catch {
+        return undefined
+      }
+    }
+  }
+  return out
+}
+
+/** The waits on Monty, from promise-store on this host (it routes to maxi itself). Off the event loop, bounded. */
+export const WAITS_TIMEOUT_MS = 60_000
+export const WAITS_MAX_BYTES = 64 * 1024 * 1024
+export async function readWaitsOnMonty(run: OutputRunner): Promise<WaitRead> {
+  let r: Awaited<ReturnType<OutputRunner>>
+  try {
+    r = await run(['promise-store', 'list', '--all', '--type', 'wait', '--given-to', 'Monty'], WAITS_TIMEOUT_MS, WAITS_MAX_BYTES)
+  } catch (e) {
+    return { ok: false, detail: `threw: ${e}` }
+  }
+  if (r.rc !== 0) return { ok: false, detail: `rc ${r.rc}: ${r.stderr.split('\n')[0]?.trim() ?? ''}` }
+  if (r.truncated) return { ok: false, detail: 'the list was cut at its bound' }
+  const rows: WaitRow[] = []
+  for (const l of r.stdout.split('\n')) {
+    if (!l.trim()) continue
+    try {
+      rows.push(JSON.parse(l) as WaitRow)
+    } catch {
+      return { ok: false, detail: 'a line of the list is not JSON' }
+    }
+  }
+  return { ok: true, rows }
+}
+
+/** The zone Monty is in, from resolve-monty-tz. Asked once a sweep and only when there is something to write. Chicago when it fails. */
+export async function resolveZone(run: OutputRunner): Promise<string> {
+  try {
+    const r = await run(['resolve-monty-tz'], 10_000, 256)
+    const zone = r.stdout.trim()
+    if (r.rc === 0 && zone) {
+      new Intl.DateTimeFormat('en-US', { timeZone: zone })
+      return zone
+    }
+  } catch {}
+  return FALLBACK_ZONE
+}
+
+/** One line to the sweep's log. Never throws. */
+export function appendSettleLog(file: string = SETTLE_LOG): (line: Record<string, unknown>) => void {
+  return line => {
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      appendFileSync(file, JSON.stringify(line) + '\n')
+    } catch {}
+  }
+}
