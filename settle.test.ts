@@ -789,3 +789,11 @@ test('rule 4: two waits on one message closing in one sweep strike the line once
   expect(r.edits.filter(e => e.message_id === 9800).map(e => e.text)).toEqual([`Pending ${ASK_LINK}${SUFFIX}\nKeep`])
   expect(r.edits.filter(e => e.message_id === ASK)).toHaveLength(1)
 })
+
+test('two links to one settled ask on one line leave the post alone and counted: the words for that line are not guessed', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK} and ${ASK_LINK}\nKeep` })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  expect(r.edits.find(e => e.message_id === 9800)).toBeUndefined()
+  expect(r.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'two links to the settled ask on one line: left alone' })
+})

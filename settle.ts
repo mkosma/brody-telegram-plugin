@@ -261,9 +261,10 @@ export const WHOLE_LINE_MAX = 300
  * whose words already lie in a strikethrough is done, whatever is written there. A line is struck whole
  * when the settled link is its only link and the line is at most WHOLE_LINE_MAX characters. Otherwise
  * only the link's own words are struck, and the words follow them, not struck. Each mark is one insert
- * (the words) and one strike.
+ * (the words) and one strike. Two links to the settled ask on one line are counted as `ambiguous`: the
+ * caller leaves that post alone rather than choose how many words it takes.
  */
-export function markLinks(text: string, entities: Ent[], ranges: Span[], word: string): { inserts: Insert[]; strikes: Span[]; whole: number; words: number; already: number } {
+export function markLinks(text: string, entities: Ent[], ranges: Span[], word: string): { inserts: Insert[]; strikes: Span[]; whole: number; words: number; already: number; ambiguous: number } {
   const all = mergeSpans(ranges)
   const fresh = all.filter(r => !entities.some(e => e.type === 'strikethrough' && e.offset <= r.start && e.offset + e.length >= r.end))
   const lines = lineSpans(text)
@@ -277,6 +278,8 @@ export function markLinks(text: string, entities: Ent[], ranges: Span[], word: s
   const strikes: Span[] = []
   let whole = 0
   let words = 0
+  // A line with two links to the settled ask is not guessed at: the caller leaves the post alone and counts it.
+  let ambiguous = 0
   for (const [i, group] of byLine) {
     const line = lines[i]
     const linkCount = links.filter(l => overlaps(l, line)).length
@@ -285,6 +288,7 @@ export function markLinks(text: string, entities: Ent[], ranges: Span[], word: s
       strikes.push({ start: line.start, end: line.end })
       whole++
     } else {
+      if (group.length > 1) ambiguous++
       for (const r of group) {
         inserts.push({ at: r.end, text: ` ${word}` })
         strikes.push(r)
@@ -292,7 +296,7 @@ export function markLinks(text: string, entities: Ent[], ranges: Span[], word: s
       }
     }
   }
-  return { inserts, strikes, whole, words, already: all.length - fresh.length }
+  return { inserts, strikes, whole, words, already: all.length - fresh.length, ambiguous }
 }
 
 /** The keyboard as the log keeps it, with the copy mark taken off: the markup Telegram is given back. */
@@ -539,6 +543,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   }
   for (const { post, rendered, ents, ranges } of points) {
     const marks = markLinks(rendered, ents, ranges, word)
+    if (marks.ambiguous > 0) { left.push({ message_id: post.message_id, role: 'pointing', why: 'two links to the settled ask on one line: left alone' }); continue }
     if (marks.inserts.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
     const built = rebuild(rendered, ents, marks.inserts, marks.strikes)
     plans.push({
