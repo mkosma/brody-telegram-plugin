@@ -723,3 +723,69 @@ test('no Telegram answer holds the row; a refusal Telegram described, with no co
   expect((await sweepSettled(described.deps)).status).toBe('done')
   expect(described.logged[0].left).toEqual([{ message_id: ASK, role: 'ask', why: 'Telegram refused the edit: Forbidden: bot is blocked' }])
 })
+
+// --- the four rules of the vet of 4ddbdc5 ----------------------------------------------
+
+test('rule 1: a pointing post is left alone while another open wait names the message it points to; the last of those waits to close marks it', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}\nKeep` })
+  const first = rig({ waits: [closed('W1', 'kept'), wait('W2')], lines: [askingPost(), point] })
+  await sweepSettled(first.deps)
+  expect(first.edits.find(e => e.message_id === 9800)).toBeUndefined()
+  expect(first.logged[0].left).toContainEqual({ message_id: 9800, role: 'pointing', why: 'another open wait names the message it points to' })
+
+  const last = rig({
+    waits: [closed('W1', 'kept'), closed('W2', 'kept', { disposed_at: '2026-12-12T23:10:00Z' })],
+    lines: [askingPost(), point],
+  })
+  last.state.value = { cursor: '2026-12-12T23:05:00.000Z', done: ['W1'] }
+  await sweepSettled(last.deps)
+  expect(last.edits.find(e => e.message_id === 9800)!.text).toBe(`Pending ${ASK_LINK} ✓ Answered 5:10p\nKeep`)
+})
+
+test('rule 2: a line with another link is not struck whole; the settled link\'s words are struck, and the words follow them', async () => {
+  const head = `TestFlight check ${OTHER_LINK} and `
+  const rendered = `${head}Spotify login, then more\nKeep`
+  const at = head.length
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered, entities: [{ type: 'text_link', offset: at, length: 13, url: ASK_LINK }] })
+  const r = rig({ waits: [closed('W1', 'declined', { disposed_at: '2026-12-12T20:35:00Z' })], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  const e = r.edits.find(x => x.message_id === 9800)!
+  expect(e.text).toBe(`${head}Spotify login ✓ Withdrawn 2:35p, then more\nKeep`)
+  expect(e.other.entities).toEqual([
+    { type: 'text_link', offset: at, length: 13, url: ASK_LINK },
+    { type: 'strikethrough', offset: at, length: 13 },
+  ])
+  expect(r.logged[0].edited).toContainEqual({ message_id: 9800, role: 'pointing', whole: 0, words: 1 })
+})
+
+test('rule 2: a line over 300 characters is not struck whole, even with its one link: the link\'s words are', async () => {
+  const pad = 'x '.repeat(150).trimEnd()
+  const rendered = `${pad} ${ASK_LINK}`
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  const e = r.edits.find(x => x.message_id === 9800)!
+  expect(e.text).toBe(`${pad} ${ASK_LINK}${SUFFIX}`)
+  expect(e.other.entities).toEqual([{ type: 'strikethrough', offset: pad.length + 1, length: ASK_LINK.length }])
+  expect(r.logged[0].edited).toContainEqual({ message_id: 9800, role: 'pointing', whole: 0, words: 1 })
+})
+
+test('rule 4: a link whose words already lie in a strikethrough is done, whatever time is written after it', async () => {
+  const rendered = `Old ${ASK_LINK} ✓ Answered 9:00a\nKeep`
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered, entities: [{ type: 'strikethrough', offset: 0, length: 4 + ASK_LINK.length }] })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [askingPost(), point] })
+  await sweepSettled(r.deps)
+  expect(r.edits.find(e => e.message_id === 9800)).toBeUndefined()
+  expect(r.logged[0].already).toContainEqual({ message_id: 9800, role: 'pointing' })
+})
+
+test('rule 4: two waits on one message closing in one sweep strike the line once, and the post is never written twice', async () => {
+  const point = out(9800, { ts: '2026-12-12T20:30:00.000Z', rendered: `Pending ${ASK_LINK}\nKeep` })
+  const r = rig({
+    waits: [closed('W1', 'kept', { disposed_at: '2026-12-12T23:05:00Z' }), closed('W2', 'declined', { disposed_at: '2026-12-12T23:10:00Z' })],
+    lines: [askingPost(), point],
+  })
+  await sweepSettled(r.deps)
+  expect(r.edits.filter(e => e.message_id === 9800).map(e => e.text)).toEqual([`Pending ${ASK_LINK}${SUFFIX}\nKeep`])
+  expect(r.edits.filter(e => e.message_id === ASK)).toHaveLength(1)
+})

@@ -23,12 +23,16 @@
  *     the top, and loses its untapped buttons. A post a tap already marked, or
  *     one with separate questions, is left alone;
  *   - a pointing post (this bot's, in the chat of the ask, with a higher message
- *     id than the ask, carrying its link, whichever spelling) has only the lines
- *     that carry that link struck through, with the words after each, not struck.
- *     Its keyboard is given back as it was, always: it may carry a question of its
- *     own. A pointing post with a copy button is left alone and counted, since its
- *     keyboard could not be given back. The asking post may be another bot's: only
- *     the marking needs this bot to hold it;
+ *     id than the ask, carrying its link, whichever spelling) is marked on the
+ *     settled link only (markLinks): a line is struck whole only when that link is
+ *     the line's only link and the line is at most 300 characters; otherwise only
+ *     the link's own words are struck, with the words after them, not struck. A
+ *     link already struck is done. Another open wait on the same message leaves the
+ *     post alone, and the last wait to close does the marking. Its keyboard is given
+ *     back as it was, always: it may carry a question of its own. A pointing post
+ *     with a copy button is left alone and counted, since its keyboard could not be
+ *     given back. The asking post may be another bot's: only the marking needs this
+ *     bot to hold it;
  *   - a deferred wait is closed: huddle opens a new one for the same link, and
  *     that one is the open wait;
  *   - nothing else about a post changes. The edit is built from the post log's
@@ -228,6 +232,69 @@ export function rebuild(
   return { text: out, entities: [...moved, ...struck] }
 }
 
+type Span = { start: number; end: number }
+const overlaps = (a: Span, b: Span): boolean => a.start < b.end && a.end > b.start
+
+/** The spans sorted, with each run of overlapping spans made one span: a link is counted once however many entities name it. */
+export function mergeSpans(spans: Span[]): Span[] {
+  const out: Span[] = []
+  for (const s of [...spans].sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const last = out[out.length - 1]
+    if (last && s.start < last.end) last.end = Math.max(last.end, s.end)
+    else out.push({ start: s.start, end: s.end })
+  }
+  return out
+}
+
+/** Every link in a text: each url or text_link entity, and each bare http(s) link. Any link at all, not only a message link. */
+export function allLinks(text: string, entities: Ent[]): Span[] {
+  const spans: Span[] = entities.filter(e => e.type === 'url' || e.type === 'text_link').map(e => ({ start: e.offset, end: e.offset + e.length }))
+  for (const m of text.matchAll(/https?:\/\/\S+/g)) spans.push({ start: m.index!, end: m.index! + m[0].length })
+  return mergeSpans(spans)
+}
+
+/** A line is struck whole only up to this many characters. */
+export const WHOLE_LINE_MAX = 300
+
+/**
+ * The marks a pointing post takes for its settled links, from its Telegram text and entities. A link
+ * whose words already lie in a strikethrough is done, whatever is written there. A line is struck whole
+ * when the settled link is its only link and the line is at most WHOLE_LINE_MAX characters. Otherwise
+ * only the link's own words are struck, and the words follow them, not struck. Each mark is one insert
+ * (the words) and one strike.
+ */
+export function markLinks(text: string, entities: Ent[], ranges: Span[], word: string): { inserts: Insert[]; strikes: Span[]; whole: number; words: number; already: number } {
+  const all = mergeSpans(ranges)
+  const fresh = all.filter(r => !entities.some(e => e.type === 'strikethrough' && e.offset <= r.start && e.offset + e.length >= r.end))
+  const lines = lineSpans(text)
+  const links = allLinks(text, entities)
+  const byLine = new Map<number, Span[]>()
+  for (const r of fresh) {
+    const i = lines.findIndex(l => r.start >= l.start && r.start <= l.end)
+    byLine.set(i, [...(byLine.get(i) ?? []), r])
+  }
+  const inserts: Insert[] = []
+  const strikes: Span[] = []
+  let whole = 0
+  let words = 0
+  for (const [i, group] of byLine) {
+    const line = lines[i]
+    const linkCount = links.filter(l => overlaps(l, line)).length
+    if (group.length === 1 && group[0].end <= line.end && linkCount === 1 && line.end - line.start <= WHOLE_LINE_MAX) {
+      inserts.push({ at: line.end, text: ` ${word}` })
+      strikes.push({ start: line.start, end: line.end })
+      whole++
+    } else {
+      for (const r of group) {
+        inserts.push({ at: r.end, text: ` ${word}` })
+        strikes.push(r)
+        words++
+      }
+    }
+  }
+  return { inserts, strikes, whole, words, already: all.length - fresh.length }
+}
+
 /** The keyboard as the log keeps it, with the copy mark taken off: the markup Telegram is given back. */
 export function restoreMarkup(keyboard: Keyboard): { inline_keyboard: Keyboard } {
   return { inline_keyboard: keyboard.map(row => row.map(({ copy: _mark, ...b }) => b)) }
@@ -286,7 +353,13 @@ type Plan = {
   markup: { inline_keyboard: Keyboard }
   /** The preview as the post has it, so an edit cannot switch a preview on. Absent when the log has none. */
   link_preview_options?: unknown
+  /** A pointing post's marks: lines struck whole, and link words struck. Absent for an asking post. */
+  marks?: { whole: number; words: number }
 }
+
+/** Whether a wait other than this row's is open and names the message in this chat. */
+const namedByOpenWait = (waits: WaitRow[], rowId: string, chat_id: string, message_id: number): boolean =>
+  waits.some(w => w.id !== rowId && isOpen(w) && (linkNames(w.link, chat_id, message_id) || linkNames(w.yes_link, chat_id, message_id)))
 
 /**
  * One pass: the waits closed since the cursor, oldest first. Stops at the first
@@ -400,8 +473,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   // 1. The asking post: marked at the top, untapped buttons removed.
   const asks: Post[] = []
   for (const post of askPosts.values()) {
-    const others = waits.filter(w => w.id !== row.id && isOpen(w) && (linkNames(w.link, post.chat_id, post.message_id) || linkNames(w.yes_link, post.chat_id, post.message_id)))
-    if (others.length > 0) {
+    if (namedByOpenWait(waits, row.id, post.chat_id, post.message_id)) {
       left.push({ message_id: post.message_id, role: 'ask', why: 'another open wait names this post' })
       continue
     }
@@ -434,6 +506,11 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     const ents = entitiesOf(post)
     const own = askUrls.filter(u => sentAfterAsk(post, u) && linkRanges(rendered, ents, u).length > 0)
     if (own.length === 0) continue
+    // Another open wait on a message this post points to: the last of those waits to close does the marking.
+    if (own.some(u => namedByOpenWait(waits, row.id, parseLink(u)!.chat_id, parseLink(u)!.message_id))) {
+      left.push({ message_id: post.message_id, role: 'pointing', why: 'another open wait names the message it points to' })
+      continue
+    }
     const why = editBlock(post, row, damaged)
     if (why) { left.push({ message_id: post.message_id, role: 'pointing', why }); continue }
     // Its keyboard could not be given back if it has a copy button, so it is left alone whatever is settled.
@@ -461,16 +538,15 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     plans.push({ chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'ask', text: built.text, entities: built.entities, markup: { inline_keyboard: [] }, link_preview_options: post.latest.link_preview_options })
   }
   for (const { post, rendered, ents, ranges } of points) {
-    const needs = lineSpans(rendered)
-      .filter(s => ranges.some(r => r.start < s.end && r.end > s.start))
-      .filter(s => !rendered.slice(s.start, s.end).endsWith(` ${word}`))
-    if (needs.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
-    const built = rebuild(rendered, ents, needs.map(s => ({ at: s.end, text: ` ${word}` })), needs.map(s => ({ start: s.start, end: s.end })))
+    const marks = markLinks(rendered, ents, ranges, word)
+    if (marks.inserts.length === 0) { already.push({ message_id: post.message_id, role: 'pointing' }); continue }
+    const built = rebuild(rendered, ents, marks.inserts, marks.strikes)
     plans.push({
       chat_id: post.chat_id, message_id: post.message_id, thread_id: post.thread_id, role: 'pointing',
       text: built.text, entities: built.entities,
       markup: restoreMarkup(keyboardOf(post)),
       link_preview_options: post.latest.link_preview_options,
+      marks: { whole: marks.whole, words: marks.words },
     })
   }
 
@@ -495,11 +571,11 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
       log({ status: 'retry', why: `edit of message ${plan.message_id} failed: ${why}`, edited, left, already })
       return 'retry'
     }
-    edited.push({ message_id: plan.message_id, role: plan.role })
+    edited.push({ message_id: plan.message_id, role: plan.role, ...(plan.marks ?? {}) })
     // The record holds the post as Telegram now has it, from its answer to the edit.
     const a = answer && typeof answer === 'object' ? answer as { text?: unknown; entities?: unknown; link_preview_options?: unknown } : undefined
-    if (deps.tee && typeof a?.text === 'string') {
-      deps.tee({
+    if (typeof a?.text === 'string') {
+      const entry = {
         ...outEntry({
           chat_id: plan.chat_id, thread_id: plan.thread_id ?? undefined, message_id: plan.message_id,
           text: a.text, edit: true, reply_markup: plan.markup,
@@ -507,7 +583,10 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
           link_preview_options: a.link_preview_options,
         }),
         settled_by: row.id,
-      })
+      }
+      deps.tee?.(entry)
+      // The post log is read once a sweep. The next row of this sweep must see this edit, or it strikes the post again.
+      read.lines.push(entry)
     }
   }
 
