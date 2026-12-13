@@ -85,7 +85,7 @@ Quick reference: IDs are **numeric user IDs** (get yours from [@userinfobot](htt
 | `edit_message` | Edit a message the bot previously sent. Useful for "working…" to result progress updates. Only works on the bot's own messages. |
 | `download_attachment` | (fork addition) Fetch a file by `file_id` from an inbound message and return its local path so the assistant can `Read` it. |
 | `create_forum_topic` | (fork addition) Create a forum topic in a supergroup (Bot API 9.4) and return its `message_thread_id`, so replies can be threaded into topics. |
-| `pin_message` | (fork addition) Pin the bot's own one-line question in its chat or topic. Refused for any other message, and for a second pin in the same topic. In a group it needs the admin right `can_pin_messages` and says so when it is missing. The bridge unpins it when the allowlisted user replies to it, taps one of its buttons or puts a 👍 on it; after 24 hours unanswered it is filed with `interrupt add --tier blocker`. |
+| `pin_message` | (fork addition) Pin the bot's own one-line question in its chat or topic. Refused for any other message, and for a second pin in the same topic. In a group it needs the admin right `can_pin_messages` and says so when it is missing. The bridge unpins it when the allowlisted user replies to it, taps one of its buttons or puts a 👍 on it; after 24 hours unanswered it is filed with `interrupt add --tier blocker`. `list: true` pins the day's list in the Today topic instead, for that topic's owner only (Page's `topics.json`): it replaces the last list, no answer releases it, and it is never filed. |
 | `unpin_message` | (fork addition) Unpin a message this bot pinned. |
 | `list_pins` | (fork addition) List the pins this bot holds, from `pins.json` in its state dir. |
 

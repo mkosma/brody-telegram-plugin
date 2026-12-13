@@ -58,7 +58,7 @@ import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT
 import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
-import { SentPosts, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
+import { SentPosts, loggedPost, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
 import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
@@ -519,7 +519,7 @@ const mcp = new Server(
       '',
       'After Monty taps a button, the bridge edits that message\'s keyboard: the chosen button becomes "✓ <label>" and the others are removed, so the choice is frozen and stays visible. A button that opens or shows something is marked the same way and the other buttons stay. When one message asks two or more independent questions, one per row, pass rows_are_separate_questions: true on reply, so a tap freezes only its own row. You still receive the callback_query event. If he changes his mind, that is a new message with new buttons; do not expect a second tap on the old one.',
       '',
-      'pin_message pins ONE message: your own one-line question to Monty, in the topic where the work is, and only a question that is his call (money, his name, something hard to undo, his taste). One pin per topic at a time. Whoever pins, unpins: the bridge unpins it when he replies to that message, taps one of its buttons or puts a 👍 on it; if he answers any other way, call unpin_message yourself. list_pins shows the pins this bot holds, including after a restart. A pin unanswered for 24 hours is filed with Page.',
+      'pin_message pins ONE message: your own one-line question to Monty, in the topic where the work is, and only a question that is his call (money, his name, something hard to undo, his taste). One pin per topic at a time. Whoever pins, unpins: the bridge unpins it when he replies to that message, taps one of its buttons or puts a 👍 on it; if he answers any other way, call unpin_message yourself. The one exception is the day\'s list in the Today topic: its owner pins it with list: true, nothing he does to it releases it, and pinning the next one takes it down. list_pins shows the pins this bot holds, including after a restart. A pin unanswered for 24 hours is filed with Page.',
       '',
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
       '',
@@ -610,6 +610,13 @@ const pinDeps: PinDeps & SweepDeps = {
   stderr: s => process.stderr.write(s),
   run: spawnOutRunner,
   agent: ACCESS_AGENT,
+  // The day's list (pin.ts): Page's record says which bot owns Today and where it is.
+  listTopic: () => {
+    const t = readTopics()
+    const thread_id = t?.threads.today
+    return t?.chat_id && thread_id && t.owner === ACCESS_AGENT ? { chat_id: t.chat_id, thread_id } : undefined
+  },
+  logged: (chat_id, message_id) => botUsername ? loggedPost(readPostLogLines(TEE_DIR, botUsername)?.lines ?? [], chat_id, message_id) : undefined,
 }
 // His answer to a pinned message takes the pin down. Never awaited by a handler.
 const answered = (from: number | string | undefined, chat_id: string | number | undefined, message_id: number | undefined, how: 'reply' | 'tap' | 'thumbs-up'): void => {
@@ -774,19 +781,20 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'pin_message',
-      description: 'Pin your own one-line question to Monty, to bring it to his attention in the topic where the work is. Refused unless the message is one this bot sent in this session, is one line and asks a question, and this bot has no other pin in that topic. Pin only a question that is his call. It is yours to take down: the bridge unpins it when he replies to it, taps one of its buttons or puts a 👍 on it; otherwise call unpin_message. In a group it works only from a bot that is an admin with the can_pin_messages right, and says so when the right is missing.',
+      description: 'Pin your own one-line question to Monty, to bring it to his attention in the topic where the work is. Refused unless the message is one this bot sent in this session, is one line and asks a question, and this bot has no other pin in that topic. Pin only a question that is his call. It is yours to take down: the bridge unpins it when he replies to it, taps one of its buttons or puts a 👍 on it; otherwise call unpin_message. In a group it works only from a bot that is an admin with the can_pin_messages right, and says so when the right is missing. list: true pins the day\'s list instead, and only the owner of the Today topic may, there.',
       inputSchema: {
         type: 'object',
         properties: {
           chat_id: { type: 'string' },
           message_id: { type: 'string', description: 'The id the reply tool returned for your question' },
+          list: { type: 'boolean', description: "True pins the day's list in the Today topic, for that topic's owner only. It replaces the list pinned before it, his answers do not release it, and it is not filed at 24 hours." },
         },
         required: ['chat_id', 'message_id'],
       },
     },
     {
       name: 'unpin_message',
-      description: 'Unpin a message this bot pinned with pin_message. Call it when Monty has answered the question in a way the bridge did not see (anything but a reply to the message, a tap on its buttons or a 👍 on it), or when the question no longer stands.',
+      description: 'Unpin a message this bot pinned with pin_message. Call it when Monty has answered the question in a way the bridge did not see (anything but a reply to the message, a tap on its buttons or a 👍 on it), or when the question no longer stands. The owner of the Today topic may also unpin any post of its own there, whoever pinned it.',
       inputSchema: {
         type: 'object',
         properties: {

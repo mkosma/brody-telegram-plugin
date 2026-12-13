@@ -13,7 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, existsS
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
-  SentPosts, filePinStore, notAQuestion, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins,
+  SentPosts, loggedPost, filePinStore, notAQuestion, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins,
   INTERRUPT_BIN, PIN_AGE_MS, PIN_QUESTION_MAX, type Pin, type PinApi, type PinDeps, type SweepDeps,
 } from './pin.ts'
 import { chosenKeyboard, markTapped, frozenToast, showsOrOpens, outboundKeyboard, splitSeparate, isFrozen, FROZEN_DATA, SEPARATE_MARK } from './button-state.ts'
@@ -204,6 +204,105 @@ test('unpin: takes down only a pin on this bot\'s record, and list_pins reads th
   expect(text(r)).toBe('unpinned (id: 900)')
   expect(h.calls.at(-1)).toEqual({ method: 'unpinChatMessage', args: [GROUP, 900] })
   expect(text(runListPins(restarted))).toBe('no pins')
+})
+
+// --- the day's list (Monty, 2026-12-13, 9796 msg 10078) -----------------------------
+
+const LIST = 'Sunday, 12/13\n\nFirst\n- one thing\n\nDone\n- another'
+function listHarness(over: Partial<PinApi> = {}) {
+  const h = pinHarness(over)
+  h.deps.listTopic = () => ({ chat_id: GROUP, thread_id: 9796 })
+  h.sent.note(GROUP, 950, { text: LIST, thread_id: 9796 })
+  return h
+}
+
+test('list pin: the owner of Today pins its list, silently, with its first line on the record', async () => {
+  const h = listHarness()
+  const r = await runPinMessage(h.deps, { chat_id: GROUP, message_id: '950', list: true })
+  expect(r.isError).toBeUndefined()
+  expect(h.calls).toEqual([{ method: 'pinChatMessage', args: [GROUP, 950, { disable_notification: true }] }])
+  expect(h.deps.store.load()).toEqual([{ chat_id: GROUP, thread_id: 9796, message_id: 950, pinned_at: '2026-11-21T12:00:00.000Z', question: 'Sunday, 12/13', kind: 'list' }])
+})
+
+test('list pin: refused without list: true, for any other bot, and outside Today', async () => {
+  const h = listHarness()
+  expect(text(await runPinMessage(h.deps, { chat_id: GROUP, message_id: '950' }))).toContain('a pin is one question to Monty on one line')
+  expect(text(await runPinMessage(h.deps, { chat_id: GROUP, message_id: '900', list: true }))).toContain('only in the Today topic')
+  h.deps.listTopic = () => undefined
+  expect(text(await runPinMessage(h.deps, { chat_id: GROUP, message_id: '950', list: true }))).toContain('only the bot that owns the Today topic')
+  expect(h.methods()).toEqual([])
+})
+
+test('list pin: a list posted before a restart is found in the post log, and a stranger\'s post is not', async () => {
+  const h = listHarness()
+  const lines = [
+    { dir: 'out', chat_id: GROUP, message_id: 940, thread_id: 9796, text: '*Saturday*', rendered: 'Saturday' },
+    { dir: 'out', chat_id: GROUP, message_id: 940, thread_id: 9796, text: '*Saturday*\nmore', rendered: 'Saturday\nmore', edit: true },
+    { dir: 'in', chat_id: GROUP, message_id: 941, thread_id: 9796, text: 'his words' },
+  ]
+  h.deps.logged = (c, m) => loggedPost(lines, c, m)
+  expect(loggedPost(lines, GROUP, 940)).toEqual({ text: 'Saturday\nmore', thread_id: 9796 })
+  expect((await runPinMessage(h.deps, { chat_id: GROUP, message_id: '940', list: true })).isError).toBeUndefined()
+  expect(text(await runPinMessage(h.deps, { chat_id: GROUP, message_id: '941', list: true }))).toContain('is not in this bot\'s post log')
+  expect(h.calls.map(c => c.args[1])).toEqual([940])
+})
+
+test('list pin: no reply, tap or thumbs-up releases it, and no age files it with Page', async () => {
+  const h = listHarness()
+  await runPinMessage(h.deps, { chat_id: GROUP, message_id: '950', list: true })
+  for (const how of ['reply', 'tap', 'thumbs-up'] as const) {
+    expect(await releaseOnAnswer(h.deps, { chat_id: GROUP, message_id: 950, how })).toBe(false)
+  }
+  h.at('2026-11-24T12:00:00Z')
+  await sweepPins(h.deps)
+  expect(h.ran).toEqual([])
+  expect(h.methods()).toEqual(['pinChatMessage'])
+  expect(h.deps.store.load().length).toBe(1)
+  expect(text(await runUnpinMessage(h.deps, { chat_id: GROUP, message_id: '950' }))).toBe('unpinned (id: 950)')
+})
+
+test('list pin: the next list goes up before the last comes down, and a failed unpin is the sweep\'s', async () => {
+  let fail = false
+  const order: string[] = []
+  const h = listHarness({
+    pinChatMessage: async (_c, m) => { order.push(`pin ${m}`); return true },
+    unpinChatMessage: async (_c, m) => { if (fail) throw new Error('ETIMEDOUT'); order.push(`unpin ${m}`); return true },
+  })
+  for (const id of [951, 952]) h.sent.note(GROUP, id, { text: LIST, thread_id: 9796 })
+  await runPinMessage(h.deps, { chat_id: GROUP, message_id: '950', list: true })
+  expect(text(await runPinMessage(h.deps, { chat_id: GROUP, message_id: '951', list: true }))).toContain('The list before it (950) is unpinned.')
+  fail = true
+  expect(text(await runPinMessage(h.deps, { chat_id: GROUP, message_id: '952', list: true }))).toContain('could not be unpinned yet')
+  fail = false
+  await sweepPins(h.deps)
+  expect(order).toEqual(['pin 950', 'pin 951', 'unpin 950', 'pin 952', 'unpin 951'])
+  expect(h.deps.store.load().map(p => p.message_id)).toEqual([952])
+})
+
+test('list pin: the owner of Today unpins its own post there whoever pinned it, and nobody else\'s or elsewhere', async () => {
+  const h = listHarness()
+  const lines = [
+    { dir: 'out', chat_id: GROUP, message_id: 940, thread_id: 9796, text: 'Saturday' },
+    { dir: 'in', chat_id: GROUP, message_id: 941, thread_id: 9796, text: 'his words' },
+    { dir: 'out', chat_id: GROUP, message_id: 942, thread_id: 40, text: 'elsewhere' },
+  ]
+  h.deps.logged = (c, m) => loggedPost(lines, c, m)
+  expect(text(await runUnpinMessage(h.deps, { chat_id: GROUP, message_id: '940' }))).toBe('unpinned (id: 940)')
+  for (const id of ['941', '942']) {
+    expect(text(await runUnpinMessage(h.deps, { chat_id: GROUP, message_id: id }))).toContain('has no pin on record')
+  }
+  h.deps.listTopic = () => undefined
+  expect((await runUnpinMessage(h.deps, { chat_id: GROUP, message_id: '940' })).isError).toBe(true)
+  expect(h.calls).toEqual([{ method: 'unpinChatMessage', args: [GROUP, 940] }])
+})
+
+test('list pin: a question and the list each hold their own pin in Today', async () => {
+  const h = listHarness()
+  h.sent.note(GROUP, 960, { text: QUESTION, thread_id: 9796 })
+  await runPinMessage(h.deps, { chat_id: GROUP, message_id: '950', list: true })
+  expect((await runPinMessage(h.deps, { chat_id: GROUP, message_id: '960' })).isError).toBeUndefined()
+  await releaseOnAnswer(h.deps, { chat_id: GROUP, message_id: 960, how: 'reply' })
+  expect(h.deps.store.load().map(p => p.message_id)).toEqual([950])
 })
 
 // --- copy buttons ----------------------------------------------------------------

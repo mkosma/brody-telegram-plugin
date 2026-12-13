@@ -24,6 +24,16 @@
  *     `interrupt add --tier blocker`. That is the existing rule for a
  *     question he has not answered, not a new path. The pin stays up.
  *
+ * THE ONE EXCEPTION IS THE DAY'S LIST (`list: true`). Monty, 2026-12-13 (FLEET
+ * topic 9796, msg 10078): "I like the idea of the pinned note with the master
+ * list for the day. Likely works better if you just pin the current day's
+ * note." A list is not a question, so nothing he does to it answers it: a
+ * reply, a tap or a thumbs-up leaves it up, and it is never filed with Page at
+ * 24 hours. Only the bot that owns the Today topic (Page's topic record) may
+ * pin one, only there, and pinning the next day's list takes the last one down.
+ * It is found in the bot's post log, so the list posted before a restart can
+ * still be pinned after it. It is pinned silently: he was told when it was posted.
+ *
  * WITHOUT THE RIGHT, IT SAYS SO. In a group Telegram lets a bot pin only as
  * an administrator holding can_pin_messages. A refused pin is returned as an
  * error that names that right; it never reads as success.
@@ -60,7 +70,9 @@ export type Pin = {
   message_id: number
   pinned_at: string
   question: string
-  /** Set when he answered and the unpin has not gone through yet. */
+  /** The day's list: not a question, so no answer releases it and no age files it. */
+  kind?: 'list'
+  /** Set when he answered, or a newer list took its place, and the unpin has not gone through yet. */
   answered_at?: string
   /** Set when the pin was filed with Page at 24 hours. */
   escalated_at?: string
@@ -90,6 +102,16 @@ export class SentPosts {
   get(chat_id: string, message_id: number): SentPost | undefined {
     return this.posts.get(`${chat_id}/${message_id}`)
   }
+}
+
+/** One of this bot's own posts, as its post log last has it: text and topic. */
+export function loggedPost(lines: Array<Record<string, unknown>>, chat_id: string, message_id: number): SentPost | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]
+    if (l.dir !== 'out' || String(l.chat_id) !== chat_id || l.message_id !== message_id) continue
+    return { text: String(l.rendered ?? l.text ?? ''), thread_id: typeof l.thread_id === 'number' ? l.thread_id : undefined }
+  }
+  return undefined
 }
 
 /** Why this text is not one question on one line, or undefined when it is. */
@@ -146,6 +168,10 @@ export type PinDeps = {
   store: PinStore
   stderr: (s: string) => void
   now?: () => Date
+  /** The topic whose day's list this bot may pin: Today, for its owner. Undefined for every other bot. */
+  listTopic?: () => { chat_id: string; thread_id: number } | undefined
+  /** A post of this bot's, from its post log: what `sent` forgets at a restart. */
+  logged?: (chat_id: string, message_id: number) => SentPost | undefined
 }
 
 const describe = (err: unknown): string =>
@@ -191,6 +217,7 @@ export async function runPinMessage(deps: PinDeps, args: Record<string, unknown>
   if (!Number.isInteger(message_id) || message_id <= 0) {
     return refused(`pin_message refused: message_id must be a positive integer, got ${String(args.message_id)}`)
   }
+  if (args.list === true) return await pinList(deps, chat_id, message_id)
   const post = deps.sent.get(chat_id, message_id)
   if (!post) {
     return refused(`pin_message refused: message ${message_id} is not one this bot sent in this session. A bot pins only its own question: send the question with reply, then pin that message.`)
@@ -204,7 +231,7 @@ export async function runPinMessage(deps: PinDeps, args: Record<string, unknown>
     return ok(`already pinned (id: ${message_id})`)
   }
   const thread_id = post.thread_id ?? null
-  const standing = pins.find(p => p.chat_id === chat_id && p.thread_id === thread_id && !p.answered_at)
+  const standing = pins.find(p => p.chat_id === chat_id && p.thread_id === thread_id && !p.answered_at && p.kind !== 'list')
   if (standing) {
     return refused(`pin_message refused: this bot already has a pin in this topic (message ${standing.message_id}, pinned ${standing.pinned_at}: "${standing.question}"). One pin per topic at a time: unpin_message that one first.`)
   }
@@ -228,12 +255,57 @@ export async function runPinMessage(deps: PinDeps, args: Record<string, unknown>
   return ok(`pinned (id: ${message_id}). It is yours to take down. ${RELEASE_HINT} Unanswered after 24 hours, it is filed with Page.`)
 }
 
+/** Pin the day's list in Today, then take down the list it replaces. */
+async function pinList(deps: PinDeps, chat_id: string, message_id: number): Promise<ToolResult> {
+  const topic = deps.listTopic?.()
+  if (!topic) return refused('pin_message refused: only the bot that owns the Today topic pins a list. Any other pin is a one-line question to Monty.')
+  const post = deps.sent.get(chat_id, message_id) ?? deps.logged?.(chat_id, message_id)
+  if (!post) return refused(`pin_message refused: message ${message_id} is not in this bot's post log, so it is not known to be its own list.`)
+  if (chat_id !== topic.chat_id || post.thread_id !== topic.thread_id) {
+    return refused(`pin_message refused: a list is pinned only in the Today topic, and message ${message_id} is not there.`)
+  }
+  const pins = deps.store.load()
+  if (pins.some(p => same(p, chat_id, message_id) && !p.answered_at)) return ok(`already pinned (id: ${message_id})`)
+  try {
+    await deps.api.pinChatMessage(chat_id, message_id, { disable_notification: true })
+  } catch (err) {
+    return refused(await refusalText(deps.api, 'pin_message', chat_id, err))
+  }
+  const at = (deps.now ?? (() => new Date()))().toISOString()
+  const pin: Pin = { chat_id, thread_id: topic.thread_id, message_id, pinned_at: at, question: post.text.trim().split('\n')[0], kind: 'list' }
+  // The older list is marked before its unpin is tried, so one that fails is the sweep's to retry.
+  const older = pins.filter(p => p.kind === 'list' && !same(p, chat_id, message_id))
+  const rest = pins.filter(p => !same(p, chat_id, message_id)).map(p => p.kind === 'list' ? { ...p, answered_at: p.answered_at ?? at } : p)
+  try {
+    deps.store.save([...rest, pin])
+  } catch (err) {
+    await deps.api.unpinChatMessage(chat_id, message_id).catch(() => {})
+    return refused(`pin_message failed: the pin record could not be written (${err}), so the message was unpinned again.`)
+  }
+  for (const p of older) await runUnpinMessage(deps, { chat_id: p.chat_id, message_id: p.message_id })
+  const left = deps.store.load().filter(p => p.kind === 'list' && p.message_id !== message_id)
+  return ok(`pinned (id: ${message_id}) as the day's list. It stays up until the next list is pinned or you call unpin_message; his replies, taps and 👍 do not release it.`
+    + (older.length === 0 ? '' : left.length === 0 ? ` The list before it (${older.map(p => p.message_id).join(', ')}) is unpinned.` : ` The list before it could not be unpinned yet; the bridge keeps trying.`))
+}
+
+/**
+ * One of this bot's own posts in Today, when it owns that topic. It may come
+ * down whoever pinned it: Saturday's list was pinned by someone else when the
+ * topic was made, and stood beside Sunday's (Monty, 2026-12-13, 9796 msg 10081).
+ */
+function ownListPost(deps: PinDeps, chat_id: string, message_id: number): boolean {
+  const topic = deps.listTopic?.()
+  if (!topic || chat_id !== topic.chat_id) return false
+  const post = deps.sent.get(chat_id, message_id) ?? deps.logged?.(chat_id, message_id)
+  return post?.thread_id === topic.thread_id
+}
+
 export async function runUnpinMessage(deps: PinDeps, args: Record<string, unknown>): Promise<ToolResult> {
   const chat_id = String(args.chat_id)
   const message_id = Number(args.message_id)
   ;(deps.assertUnpinChat ?? deps.assertAllowedChat)(chat_id)
   const pins = deps.store.load()
-  if (!pins.some(p => same(p, chat_id, message_id))) {
+  if (!pins.some(p => same(p, chat_id, message_id)) && !ownListPost(deps, chat_id, message_id)) {
     return refused(`unpin_message refused: this bot has no pin on record for message ${message_id} in that chat. It unpins only what it pinned; list_pins shows those.`)
   }
   const drop = () => deps.store.save(pins.filter(p => !same(p, chat_id, message_id)))
@@ -270,7 +342,7 @@ export async function releaseOnAnswer(deps: ReleaseDeps, a: { chat_id: string; m
   let pins: Pin[]
   try { pins = deps.store.load() } catch { return false }
   const pin = pins.find(p => same(p, a.chat_id, a.message_id))
-  if (!pin) return false
+  if (!pin || pin.kind === 'list') return false
   const rest = pins.filter(p => p !== pin)
   try {
     await deps.api.unpinChatMessage(a.chat_id, a.message_id)
@@ -313,7 +385,7 @@ export async function sweepPins(deps: SweepDeps): Promise<void> {
       }
       continue
     }
-    if (!pin.escalated_at && now.getTime() - Date.parse(pin.pinned_at) >= PIN_AGE_MS) {
+    if (pin.kind !== 'list' && !pin.escalated_at && now.getTime() - Date.parse(pin.pinned_at) >= PIN_AGE_MS) {
       if (deps.agent === '<Agent>') {
         deps.stderr(`pin: message ${pin.message_id} has stood 24h and this bridge's agent name is unverified, so it cannot be filed with Page\n`)
       } else {
