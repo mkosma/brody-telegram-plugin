@@ -729,8 +729,24 @@ export async function runReact(
   // fired. Any other emoji goes as sent.
   const emoji = args.emoji as string
   const signal = emoji === '👀' && deps.marked?.(chat_id, message_id) === true
-  await deps.api.setMessageReaction(chat_id, message_id, [{ type: 'emoji', emoji: signal ? '⚡' : emoji }])
-  return { content: [{ type: 'text', text: signal ? 'reacted ⚡ (this message set off the breakdown signal)' : 'reacted' }] }
+  const react = (e: string) => deps.api.setMessageReaction(chat_id, message_id, [{ type: 'emoji', emoji: e }])
+  const say = (text: string) => ({ content: [{ type: 'text' as const, text }] })
+  if (!signal) {
+    await react(emoji)
+    return say('reacted')
+  }
+  try {
+    await react('⚡')
+  } catch (err) {
+    // A group can allow only some reactions, and Telegram then refuses ⚡ with
+    // REACTION_INVALID. He still has to see that his message was read, so the agent's own
+    // 👀 goes instead (Werner and Page, 2026-12-14: no mark on a breakdown post). Any other
+    // refusal is the caller's to see.
+    if (!String(err instanceof Error ? err.message : err).includes('REACTION_INVALID')) throw err
+    await react('👀')
+    return say('reacted 👀 (this message set off the breakdown signal; this group does not allow ⚡)')
+  }
+  return say('reacted ⚡ (this message set off the breakdown signal)')
 }
 
 export type EditApi = {

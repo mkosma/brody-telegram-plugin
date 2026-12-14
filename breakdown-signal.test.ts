@@ -749,6 +749,27 @@ test('reaction answer: a 👀 sent as ⚡ says that this message set off the sig
   expect(await answer('👍', marked)).toBe('reacted')
 })
 
+test('reaction: a group that does not allow ⚡ gets the 👀 instead, and the answer says so', async () => {
+  const sent: string[] = []
+  const run = (emoji: string, refusal: string, refuse: string) => runReact({
+    api: { setMessageReaction: async (_c, _m, r) => {
+      sent.push(r[0].emoji)
+      if (r[0].emoji === refuse) throw new Error(`Call to 'setMessageReaction' failed! (400: Bad Request: ${refusal})`)
+      return true
+    } },
+    assertAllowedChat: () => {},
+    marked: () => true,
+  }, { chat_id: GROUP, message_id: '900', emoji })
+  expect((await run('👀', 'REACTION_INVALID', '⚡')).content[0].text)
+    .toBe('reacted 👀 (this message set off the breakdown signal; this group does not allow ⚡)')
+  expect(sent).toEqual(['⚡', '👀'])
+  // Any other refusal, and a refusal of a reaction the agent chose itself, still fails.
+  sent.length = 0
+  await expect(run('👀', 'message to react not found', '⚡')).rejects.toThrow('not found')
+  await expect(run('👍', 'REACTION_INVALID', '👍')).rejects.toThrow('REACTION_INVALID')
+  expect(sent).toEqual(['⚡', '👍'])
+})
+
 test('instructions: the 👀 rule says that on a marked message the 👀 shows to him as ⚡', () => {
   const server = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   expect(server).toContain('On a message that carries a breakdown_signal, your 👀 shows to him as ⚡.')
