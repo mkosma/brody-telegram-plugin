@@ -39,6 +39,7 @@ import { tapEntry, tapLabel, PERM_RE, OMF_RE, OPEN_RE } from './tap-log.ts'
 import { planHuddle, runHuddleSection, runHuddleAnswer, HuddlePosts, huddlePostsFile, type HuddleDeps, type HuddlePlan, type HuddlePlanDeps } from './huddle.ts'
 import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput, type CommandDeps, type CommandPlan, type CommandMessage } from './invite-excuse.ts'
 import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
+import { planGo, runGo, lastMontyPosts, registerGoMenu, appendGoLog, goAnswers, type GoDeps, type GoPlan, type GoPlanDeps } from './go-command.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
 import { repliesToTopicRoot, type GroupPolicy } from './group-gate.ts'
 import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
@@ -1677,6 +1678,23 @@ const mdDeps: MdDeps = {
   log: entry => appendMdLog({ ...entry, bot: botUsername || null, agent: ACCESS_AGENT }),
 }
 
+// /go <words> (go-command.ts): the topic finder, answered by the one bridge that answers /who.
+const goPlanDeps: GoPlanDeps = { agent: ACCESS_AGENT, loadAccess }
+const goDeps: GoDeps = {
+  topics: chat_id => topicTitles.threads(chat_id),
+  lastPosted: chat_id => lastMontyPosts(TEE_DIR, loadAccess().allowFrom, chat_id),
+  send: async (chat_id, text, entities, thread_id, reply_to) => {
+    const sent = await bot.api.sendMessage(chat_id, text, {
+      ...(thread_id != null ? { message_thread_id: thread_id } : {}),
+      ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
+      entities,
+      link_preview_options: { is_disabled: true },
+    })
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+  },
+  log: entry => appendGoLog({ ...entry, bot: botUsername || null, agent: ACCESS_AGENT }),
+}
+
 // The huddle's posts (huddle.ts). A section is MarkdownV2 from `huddle`; an
 // answer's echo is plain. Logged like every other post this bridge makes.
 // Every one is recorded as a huddle post, so his numbered reply to one is an
@@ -1779,6 +1797,14 @@ async function handleInbound(
     teeInbound(teeArgs, () => ({ action: 'drop' }))
     // Not awaited: the page may take the whole bound, and updates are handled in turn.
     if (md.kind === 'run' || md.kind === 'usage') void runMd(mdDeps, md)
+    return
+  }
+
+  // /go (go-command.ts): answered before gate() by the one bridge that answers /who, and dropped by every other.
+  const go: GoPlan = commandMessage ? planGo(goPlanDeps, { ...commandMessage, message_id: ctx.message?.message_id }) : { kind: 'none' }
+  if (go.kind !== 'none') {
+    teeInbound(teeArgs, () => ({ action: 'drop' }))
+    if (go.kind === 'run') void runGo(goDeps, go)
     return
   }
 
@@ -2089,6 +2115,8 @@ void (async () => {
             ],
             { scope: { type: 'all_private_chats' } },
           ).catch(() => {})
+          // /go in the group menu, on the answering bot only (go-command.ts).
+          if (goAnswers(ACCESS_AGENT)) void registerGoMenu(bot.api as never).catch(() => {})
         },
       })
       return // bot.stop() was called — clean exit from the loop
