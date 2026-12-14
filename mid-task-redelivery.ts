@@ -146,7 +146,7 @@ export function asksQuestion(m: TextLike): boolean {
   return hasButtons || text.endsWith('?')
 }
 
-type ReplyMsg = { message_id: number; from?: FromLike; reply_to_message?: TextLike & { message_id: number; from?: FromLike } }
+export type ReplyMsg = { message_id: number; from?: FromLike; reply_to_message?: TextLike & { message_id: number; from?: FromLike } }
 
 /** Monty's typed reply to a question this bot posted, or null. */
 export function replyCandidate(a: {

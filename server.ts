@@ -53,6 +53,7 @@ import { runCreateForumTopic, runEditForumTopic } from './forum-topic.ts'
 import { replyContext } from './reply-context.ts'
 import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
 import { OwnSent, reactionIsOurs, notOursEntry } from './own-sent.ts'
+import { MidTaskRedelivery, findClaudePid, replyCandidate, tapCandidate, type ReplyMsg } from './mid-task-redelivery.ts'
 import { recordGroupAdmin } from './group-admin.ts'
 import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT_FALLBACK_OWNER, type OmfTapDeps, type TapLookupDeps } from './omf-tap.ts'
 import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
@@ -625,6 +626,20 @@ const answered = (from: number | string | undefined, chat_id: string | number | 
   void releaseOnAnswer(pinDeps, { chat_id: String(chat_id), message_id, how })
 }
 
+// Mid-task redelivery (mid-task-redelivery.ts): a yes that lands while the
+// session is in a turn is handed over again once at idle. Switched off until
+// mid-task-redelivery.json says enabled; the log counts what it would do.
+const midTask = new MidTaskRedelivery({
+  stateDir: STATE_DIR,
+  claudePid: findClaudePid(),
+  deliver: r => {
+    mcp.notification({ method: 'notifications/claude/channel', params: { content: r.content, meta: r.meta } }).catch(err => {
+      process.stderr.write(`telegram channel: failed to deliver a second copy to Claude: ${err}\n`)
+    })
+  },
+})
+setInterval(() => midTask.poll(), 2_000).unref()
+
 mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: [
     {
@@ -844,10 +859,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const replyArgs = args.reply_markup
           ? { ...args, reply_markup: outboundKeyboard(args.reply_markup as Markup, args.rows_are_separate_questions === true) }
           : args
-        return await runReply(
+        const replied = await runReply(
           { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }) },
           replyArgs,
         )
+        // A reply to a question, or to Monty's answer, deals with it (mid-task-redelivery.ts).
+        midTask.outbound({ chat_id: String(args.chat_id), reply_to: args.reply_to != null ? String(args.reply_to) : undefined })
+        return replied
       }
       case 'react':
         return await runReact({ api: bot.api, assertAllowedChat, marked: (chat_id, message_id) => markedByBridge(BREAKDOWN_LOGS, botUsername, chat_id, message_id) }, args)
@@ -869,9 +887,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         writeFileSync(path, buf)
         return { content: [{ type: 'text', text: path }] }
       }
-      case 'edit_message':
+      case 'edit_message': {
         refusePlainTextLink('edit_message', args)
-        return await runEditMessage({ api: bot.api, assertAllowedChat, tee, links: huddleLinks }, args)
+        const edited = await runEditMessage({ api: bot.api, assertAllowedChat, tee, links: huddleLinks }, args)
+        midTask.outbound({ chat_id: String(args.chat_id), edit_of: String(args.message_id) })
+        return edited
+      }
       case 'create_forum_topic':
         // Feature 1: create a new forum topic; the creator is present in it (forum-topic.ts).
         return await runCreateForumTopic({ api: bot.api, assertAllowedChat, isStatic: STATIC, loadAccess, saveAccess }, args)
@@ -1370,20 +1391,26 @@ bot.on('callback_query:data', async ctx => {
   const chat_id = ctx.callbackQuery.message ? String(ctx.callbackQuery.message.chat.id) : senderId
   const origMessageId = ctx.callbackQuery.message?.message_id
 
+  const tapContent = `[button tapped: ${data}]`
+  const tapMeta: Record<string, string> = {
+    type: 'callback_query',
+    chat_id,
+    callback_data: data,
+    ...(origMessageId != null ? { message_id: String(origMessageId) } : {}),
+    user: ctx.from.username ?? senderId,
+    user_id: senderId,
+    ts: new Date().toISOString(),
+  }
+  // Read before the notification goes out, so the session's own response to it cannot change the reading.
+  const tapped = tapCandidate({
+    callback_query_id: ctx.callbackQuery.id, sender_id: senderId, message: ctx.callbackQuery.message,
+    chat_id, content: tapContent, meta: tapMeta, botId: ctx.me?.id, allowFrom: access.allowFrom,
+  })
+  if (tapped) midTask.arrival(tapped)
+
   const delivery: Promise<TapOutcome> = mcp.notification({
     method: 'notifications/claude/channel',
-    params: {
-      content: `[button tapped: ${data}]`,
-      meta: {
-        type: 'callback_query',
-        chat_id,
-        callback_data: data,
-        ...(origMessageId != null ? { message_id: String(origMessageId) } : {}),
-        user: ctx.from.username ?? senderId,
-        user_id: senderId,
-        ts: new Date().toISOString(),
-      },
-    },
+    params: { content: tapContent, meta: tapMeta },
   }).then(
     () => 'resolved' as const,
     err => {
@@ -1924,36 +1951,43 @@ async function handleInbound(
 
   // image_path goes in meta only — an in-content "[image attached — read: PATH]"
   // annotation is forgeable by any allowlisted sender typing that string.
+  const inboundMeta = {
+    chat_id,
+    ...(msgId != null ? { message_id: String(msgId) } : {}),
+    // Feature 1: include thread ID when present so Claude can echo it back.
+    ...(threadId != null ? { message_thread_id: String(threadId) } : {}),
+    user: from.username ?? String(from.id),
+    user_id: String(from.id),
+    ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),
+    // Which message this one replies to, when it is a reply (reply-context.ts).
+    ...replyContext(ctx.message),
+    ...(posted === 'halt' ? { command: 'halt' } : {}),
+    ...(everyone ? { tagged: 'everyone' } : {}),
+    ...(addressed ? { addressed } : {}),
+    ...(responder ? { responder: responder.responder } : {}),
+    ...(mark ?? {}),
+    ...(imagePath ? { image_path: imagePath } : {}),
+    ...(attachment ? {
+      attachment_kind: attachment.kind,
+      attachment_file_id: attachment.file_id,
+      ...(attachment.size != null ? { attachment_size: String(attachment.size) } : {}),
+      ...(attachment.mime ? { attachment_mime: attachment.mime } : {}),
+      ...(attachment.name ? { attachment_name: attachment.name } : {}),
+    } : {}),
+    ...stamp,
+  }
+  // Mid-task redelivery: a typed reply (no attachment, no image) to a question
+  // this bot asked. Read before the notification goes out.
+  if (downloadImage === undefined && attachment === undefined) {
+    const answer = replyCandidate({
+      msg: ctx.message as ReplyMsg | undefined, chat_id, content: text,
+      meta: inboundMeta as Record<string, string>, botId: ctx.me?.id, allowFrom: access.allowFrom,
+    })
+    if (answer) midTask.arrival(answer)
+  }
   mcp.notification({
     method: 'notifications/claude/channel',
-    params: {
-      content: text,
-      meta: {
-        chat_id,
-        ...(msgId != null ? { message_id: String(msgId) } : {}),
-        // Feature 1: include thread ID when present so Claude can echo it back.
-        ...(threadId != null ? { message_thread_id: String(threadId) } : {}),
-        user: from.username ?? String(from.id),
-        user_id: String(from.id),
-        ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),
-        // Which message this one replies to, when it is a reply (reply-context.ts).
-        ...replyContext(ctx.message),
-        ...(posted === 'halt' ? { command: 'halt' } : {}),
-        ...(everyone ? { tagged: 'everyone' } : {}),
-        ...(addressed ? { addressed } : {}),
-        ...(responder ? { responder: responder.responder } : {}),
-        ...(mark ?? {}),
-        ...(imagePath ? { image_path: imagePath } : {}),
-        ...(attachment ? {
-          attachment_kind: attachment.kind,
-          attachment_file_id: attachment.file_id,
-          ...(attachment.size != null ? { attachment_size: String(attachment.size) } : {}),
-          ...(attachment.mime ? { attachment_mime: attachment.mime } : {}),
-          ...(attachment.name ? { attachment_name: attachment.name } : {}),
-        } : {}),
-        ...stamp,
-      },
-    },
+    params: { content: text, meta: inboundMeta },
   }).catch(err => {
     process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
   })
