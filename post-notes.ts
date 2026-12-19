@@ -40,6 +40,14 @@
  * agent was asked in, so the note is given: it is worded for that ("Stay only
  * if ...").
  *
+ * START WITH YOUR NAME (part D). His rule 4, 9648 msg 11743: "When agents post
+ * in any channel that has multiple agents interacting it's great as a rule to
+ * start those with their name". In a topic with no owner where another
+ * agent's bot has posted in the last 24 hours, a reply that does not begin
+ * with this agent's name is told so. A topic whose owner could not be read,
+ * post logs that could not be read, and a bot that does not know its own
+ * username yet add no note: nothing shows that several agents talk there.
+ *
  * Kept out of server.ts because importing server.ts starts the bot.
  */
 
@@ -92,6 +100,13 @@ export function hearsUntagged(deps: NoteDeps, post: NotePost): boolean {
 
 export const ownerNote = (owner: string): string =>
   `This is ${owner}'s topic. Stay only if Monty or ${owner} asked you in; otherwise one or two lines with a link, and take the rest to your own topic.`
+
+export const nameNote = (agent: string): string => `Several agents talk here: start with your name ("${agent}: ...").`
+
+/** Does this reply begin with the agent's name, as a whole word? Markup that opens a line (bold, a quote, a bracket) may stand before it. */
+export function startsWithName(text: string, agent: string): boolean {
+  return new RegExp(`^[\\s*_~\`>"'(\\[]*${agent}(?![A-Za-z0-9_])`).test(text)
+}
 
 /**
  * Reads one topic's last 24 hours from every bot's post log, by the fleet's
@@ -198,6 +213,15 @@ export async function replyNotes(deps: NoteDeps, post: NotePost): Promise<string
     const his = newest((posts ?? []).filter(e => e.dir === 'in' && e.from_is_bot !== true && typeof e.from_id === 'string' && allow.includes(e.from_id)))
     const theirs = newest((posts ?? []).filter(e => e.dir === 'out' && typeof e.bot === 'string' && botAgent(e.bot) === owner))
     if (!summons(deps, post, his) && !summons(deps, post, theirs)) notes.push(ownerNote(owner))
+  }
+
+  // A topic with no owner where another agent's bot has posted in the last day.
+  if (!owner && !startsWithName(post.text, deps.agent)) {
+    const mine = deps.bot().toLowerCase()
+    const posts = mine ? await recent() : []
+    if (!posts) stderr('telegram channel: the post logs could not be read, so nothing shows whether several agents talk in the topic\n')
+    const another = (posts ?? []).some(e => e.dir === 'out' && isPost(e) && typeof e.bot === 'string' && botAgent(e.bot) !== undefined && e.bot.toLowerCase() !== mine)
+    if (another) notes.push(nameNote(deps.agent))
   }
   return notes
 }

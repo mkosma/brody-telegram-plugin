@@ -91,7 +91,8 @@ Extended for BRIEF-the-bridge-tells-an-agent-where-it-is-posting-2026-12-19
 frozen one after his tap, and says so when it cannot tell; NT* for the notes
 a reply's result carries and never the post; NH* for part B, a topic where
 this bot hears only tagged posts; NO* for part C, a topic the owners record
-gives to another agent, and its three outs).
+gives to another agent, and its three outs; NN* for part D, a reply that does
+not begin with the agent's name where several agents talk).
 
 Each revert is applied to a COPY of this tree in a temp dir (node_modules is
 symlinked in), never to the tree itself. A revert whose text is not found
@@ -2031,6 +2032,38 @@ REVERTS = [
      "  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(deps.agent)) return notes\n",
      "",
      'owner: a bridge that does not know its agent gives no owner note'),
+    ('NN1', 'name note', 'post-notes.ts',
+     "    if (another) notes.push(nameNote(deps.agent))\n",
+     "",
+     "name: in a topic with no owner where another agent posted in the last 24 hours, a reply that does not begin with this agent's name is told to, word for word"),
+    ('NN2', 'begins with the name', 'post-notes.ts',
+     "  if (!owner && !startsWithName(post.text, deps.agent)) {",
+     "  if (!owner) {",
+     "name: a reply that begins with this agent's name adds nothing, and the post logs are not read for it"),
+    ('NN3', 'another agent posted', 'post-notes.ts',
+     "    if (another) notes.push(nameNote(deps.agent))\n",
+     "    notes.push(nameNote(deps.agent))\n",
+     'name: nothing where no other agent posted in the last 24 hours'),
+    ('NN4', "another agent's bot", 'post-notes.ts',
+     " && e.bot.toLowerCase() !== mine)",
+     ")",
+     'name: nothing where no other agent posted in the last 24 hours'),
+    ('NN5', 'an out line', 'post-notes.ts',
+     "some(e => e.dir === 'out' && isPost(e) && typeof e.bot === 'string'",
+     "some(e => typeof e.bot === 'string'",
+     'name: nothing where no other agent posted in the last 24 hours'),
+    ('NN6', 'no owner only', 'post-notes.ts',
+     "  if (!owner && !startsWithName(post.text, deps.agent)) {",
+     "  if (!startsWithName(post.text, deps.agent)) {",
+     'name: only in a topic with no owner: an owned topic gets the owner note or none, never this one'),
+    ('NN7', 'never on doubt', 'post-notes.ts',
+     "    const posts = mine ? await recent() : []\n",
+     "    const posts = await recent()\n",
+     'name: no note when the owner cannot be read, the post logs cannot be read, or this bot does not know its username'),
+    ('NN8', 'whole word', 'post-notes.ts',
+     "${agent}(?![A-Za-z0-9_])`).test(text)",
+     "${agent}`).test(text)",
+     "name: a reply that begins with this agent's name adds nothing, and the post logs are not read for it"),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)

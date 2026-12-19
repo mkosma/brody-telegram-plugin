@@ -101,6 +101,7 @@ The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (
 
 - In a topic where this bot hears only tagged posts, the note says his typed answer will reach the agent only as a reply to that message or with its name in it. Presence is this bot's own access, decided by the function its gate uses.
 - In a topic the owners record (`agents/topics/owners.json` in the agents repo) gives to another agent, the note names the owner. It is left out when Monty's newest post there within 24 hours, or the owner's, tags this agent, names it or replies to it, and when the reply is at most two lines with a link to another topic (`https://t.me/c/<chat>/<topic>/<message>`). Who posted there is read from the post logs by `tail-fleet-posts --json`, bounded at two seconds like the owners read. An owners record that cannot be read adds no note and writes one line to stderr.
+- In a topic with no owner where another agent's bot has posted in the last 24 hours, a reply that does not begin with this agent's name is told to start with it (`Grady: ...`).
 
 Inbound messages trigger a typing indicator automatically - Telegram shows
 "botname is typing…" while the assistant works on a response.
