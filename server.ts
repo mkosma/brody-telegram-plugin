@@ -55,12 +55,14 @@ import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
 import { OwnSent, reactionIsOurs, notOursEntry } from './own-sent.ts'
 import { recordGroupAdmin } from './group-admin.ts'
 import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT_FALLBACK_OWNER, type OmfTapDeps, type TapLookupDeps } from './omf-tap.ts'
-import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
+import { responderFor, veraAccessReader, veraAccessPath, ownersReader, ownersPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, loggedPost, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
 import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
+import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
+import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
@@ -206,7 +208,13 @@ const breakdownKick = ACCESS_AGENT === WATCH_AGENT
     start: () => startWatchRun(WATCH_BIN, s => process.stderr.write(s)),
   })
   : undefined
-const tee = ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick))
+// Every out line also leaves its whole keyboard in sentKeyboards, in memory, and
+// the newest out line for a message is the keyboard edit_message sends back
+// (keyboard-now.ts). messageTurns runs this bridge's changes to one message one
+// at a time, so an edit and a tap's freeze of the same message never cross.
+const sentKeyboards = new SentKeyboards()
+const messageTurns = new MessageTurns()
+const tee = sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick)))
 // Forum topic titles, learned from what this bridge receives (topic-titles.ts).
 const topicTitles = new TopicTitles({ dir: TEE_DIR, bot: () => botUsername })
 
@@ -625,7 +633,7 @@ const answered = (from: number | string | undefined, chat_id: string | number | 
   void releaseOnAnswer(pinDeps, { chat_id: String(chat_id), message_id, how })
 }
 
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+const TOOLS = {
   tools: [
     {
       name: 'reply',
@@ -737,7 +745,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
     },
     {
       name: 'edit_message',
-      description: 'Edit a message the bot previously sent. Useful for interim progress updates. Edits don\'t trigger push notifications — send a new reply when a long task completes so the user\'s device pings.',
+      description: 'Edit a message the bot previously sent. Useful for interim progress updates. Edits don\'t trigger push notifications: send a new reply when a long task completes so the user\'s device pings. The message keeps the buttons it has, a tapped one still marked, unless you pass reply_markup.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -810,7 +818,22 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       inputSchema: { type: 'object', properties: {} },
     },
   ],
-}))
+}
+// edit_message takes the keyboard reply takes. One schema for both, by
+// reference, so a button field declared for reply is declared for an edit too:
+// an undeclared field is one a caller drops without a word (see `style` above).
+{
+  const schemaOf = (name: string) => TOOLS.tools.find(t => t.name === name)!.inputSchema.properties as Record<string, { description?: string }>
+  const reply = schemaOf('reply')
+  Object.assign(schemaOf('edit_message'), {
+    reply_markup: {
+      ...reply.reply_markup,
+      description: 'The inline keyboard the message has after the edit, built as for reply. Leave it out and the message keeps the buttons it has now, a tapped one still marked. Pass an empty inline_keyboard to remove them.',
+    },
+    rows_are_separate_questions: reply.rows_are_separate_questions,
+  })
+}
+mcp.setRequestHandler(ListToolsRequestSchema, async () => TOOLS)
 
 // huddle's published links, read at each reply and edit (outbound.ts). One
 // reader per loaded version, so its one read at a time holds across calls.
@@ -820,6 +843,29 @@ const huddleLinks = () => {
   if (linksReader?.rules !== rules) linksReader = { rules, read: rules.huddleLinksReader() }
   return linksReader.read()
 }
+
+// What a reply's result tells the agent about where it posted (post-notes.ts).
+// A chat is a forum when a message from it said so since launch, or when any
+// topic of it has a known title: only a forum has topics.
+const forumChats = new Set<string>()
+const noteDeps: NoteDeps = {
+  access: () => loadAccess(),
+  isForum: chat_id => forumChats.has(chat_id) || topicTitles.knowsChat(chat_id),
+  agent: ACCESS_AGENT,
+  bot: () => botUsername,
+  // The owners record by the responder's own bounded reader, and the topic's
+  // last day by the post logs' one reader (peer-posts.ts), bounded alike.
+  readOwners: ownersReader({ run: spawnOutput, ...ownersPath() }),
+  roster: readRoster,
+  posts: topicPostsReader({ run: spawnOutput }),
+  ownMessage: (chat_id, message_id) => ownSent.has(chat_id, message_id),
+}
+
+// The arguments of reply or edit_message with their keyboard checked and, for
+// separate questions, marked (button-state.ts). Throws for a bad callback_data.
+const withCheckedKeyboard = (args: Record<string, unknown>): Record<string, unknown> => args.reply_markup
+  ? { ...args, reply_markup: outboundKeyboard(args.reply_markup as Markup, args.rows_are_separate_questions === true) }
+  : args
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
@@ -841,11 +887,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         if (refuse) appendResponderLog(refuse)
         // Separate questions (button-state.ts): the keyboard's data is marked
         // here, and a bad callback_data refuses the reply before anything is sent.
-        const replyArgs = args.reply_markup
-          ? { ...args, reply_markup: outboundKeyboard(args.reply_markup as Markup, args.rows_are_separate_questions === true) }
-          : args
+        const replyArgs = withCheckedKeyboard(args)
         return await runReply(
-          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }) },
+          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), notes: p => replyNotes(noteDeps, p) },
           replyArgs,
         )
       }
@@ -869,9 +913,17 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         writeFileSync(path, buf)
         return { content: [{ type: 'text', text: path }] }
       }
-      case 'edit_message':
+      case 'edit_message': {
         refusePlainTextLink('edit_message', args)
-        return await runEditMessage({ api: bot.api, assertAllowedChat, tee, links: huddleLinks }, args)
+        // A keyboard given with the edit is checked and marked as reply's is (button-state.ts).
+        const editArgs = withCheckedKeyboard(args)
+        // With none given the message keeps the keyboard it has now, by the post log
+        // (keyboard-now.ts). In this message's turn, so a tap's freeze is not undone.
+        return await messageTurns.run(String(args.chat_id), Number(args.message_id), () => runEditMessage(
+          { api: bot.api, assertAllowedChat, tee, links: huddleLinks, keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id) },
+          editArgs,
+        ))
+      }
       case 'create_forum_topic':
         // Feature 1: create a new forum topic; the creator is present in it (forum-topic.ts).
         return await runCreateForumTopic({ api: bot.api, assertAllowedChat, isStatic: STATIC, loadAccess, saveAccess }, args)
@@ -1060,6 +1112,11 @@ function logGroupEdit(
   }))
 }
 
+// A change the bridge makes to a tapped message, in that message's turn.
+function inTurn<T>(msg: { chat: { id: number | string }; message_id: number } | undefined, change: () => Promise<T>): Promise<T> {
+  return msg ? messageTurns.run(String(msg.chat.id), msg.message_id, change) : change()
+}
+
 // Alert buttons (al:, aw:) and the thumbs-down hand-off: alert-tap.ts.
 // Posts are logged like the bridge's other own posts when the chat is a group.
 const alertSend = async (chat_id: string, text: string, opts: SendOpts) => {
@@ -1152,11 +1209,13 @@ bot.on('callback_query:data', async ctx => {
 
   const markTap = () => markTapped(
     {
-      edit: async m => {
+      // In the message's turn (keyboard-now.ts): the mark and its log line land
+      // whole, before or after an edit_message of the same message, never across it.
+      edit: m => inTurn(tapMsg, async () => {
         const edited = await ctx.editMessageReplyMarkup({ reply_markup: m as never, ...exempt('tap-answer') })
         logGroupEdit(tapMsg, edited, m)
         return edited
-      },
+      }),
       stderr: s => process.stderr.write(s),
     },
     tappedMarkup, raw,
@@ -1195,11 +1254,11 @@ bot.on('callback_query:data', async ctx => {
       const tappedEntities = tapped && 'entities' in tapped ? tapped.entities : undefined
       void markAcknowledged(
         {
-          edit: async (text, markup, entities) => {
+          edit: (text, markup, entities) => inTurn(tapped, async () => {
             const edited = await ctx.editMessageText(text, { reply_markup: markup as never, ...(entities ? { entities: entities as never } : {}), ...exempt('tap-answer') })
             logGroupEdit(tapped, edited, markup)
             return edited
-          },
+          }),
           stderr: s => process.stderr.write(s),
         },
         tappedMarkup, raw, tappedText, served.acknowledged, tappedEntities,
@@ -1743,6 +1802,7 @@ async function handleInbound(
   if (ctx.chat && 'title' in ctx.chat && ctx.chat.title) groupTitles.set(String(ctx.chat.id), ctx.chat.title)
   // A message in a forum topic names the topic through its root (topic-titles.ts).
   if (ctx.chat && isGroupChatType(ctx.chat.type)) topicTitles.see(String(ctx.chat.id), ctx.message)
+  if (ctx.chat && 'is_forum' in ctx.chat && ctx.chat.is_forum === true) forumChats.add(String(ctx.chat.id))
 
   const teeArgs = { message: ctx.message, chat: ctx.chat, from: ctx.from, text, tee }
 

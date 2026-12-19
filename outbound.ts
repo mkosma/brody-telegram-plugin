@@ -466,6 +466,44 @@ export type ReplyDeps = {
   links?: () => Promise<HuddleLinks | undefined>
   /** Told of each text message sent, so pin_message knows this bot's own posts (pin.ts). */
   sent?: (post: { chat_id: string; thread_id: number | undefined; message_id: number; text: string }) => void
+  /**
+   * What the agent is told about where it just posted (post-notes.ts): lines
+   * added to the result after its first. Asked once the whole reply has gone
+   * out to a group, and waited on for NOTES_TIMEOUT_MS at most. Absent, late or
+   * throwing, the result is the plain sent line.
+   */
+  notes?: (post: NotePost) => Promise<string[]> | string[]
+}
+
+/** A reply that went out, as the notes are asked about it: the text is the agent's own. */
+export type NotePost = { chat_id: string; thread_id: number | undefined; text: string }
+
+/** The longest a reply's result waits on its notes after the post has gone out: the bound of the reads behind them (responder.ts, ACCESS_TIMEOUT_MS). */
+export const NOTES_TIMEOUT_MS = 2_000
+
+/**
+ * The notes for one sent reply, or none. Never throws and never waits past
+ * `timeoutMs`: the post is out already, and nothing here can refuse, change or
+ * delay it. Never for a private chat. A failure anywhere in a note's code
+ * costs one stderr line and leaves the plain result.
+ */
+export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeoutMs: number = NOTES_TIMEOUT_MS): Promise<string[]> {
+  if (!notes || !isGroupChatId(post.chat_id)) return []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const late = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), timeoutMs) })
+    const got = await Promise.race([Promise.resolve().then(() => notes(post)), late])
+    if (got === 'late') {
+      process.stderr.write(`telegram channel: the notes for a reply were not ready in ${timeoutMs}ms (post unaffected)\n`)
+      return []
+    }
+    return Array.isArray(got) ? got.filter((n): n is string => typeof n === 'string' && n.length > 0) : []
+  } catch (err) {
+    process.stderr.write(`telegram channel: the notes for a reply failed (post unaffected): ${err}\n`)
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Bot API: CopyTextButton.text is 1-256 characters. */
@@ -485,6 +523,15 @@ export function copyTextProblem(copy_text: unknown): string | undefined {
   if (/[\r\n]/.test(text)) return 'it is more than one line'
   if (text.length > COPY_TEXT_MAX) return `it is ${text.length} characters and the limit is ${COPY_TEXT_MAX}`
   return undefined
+}
+
+/** Throws for the first copy button whose text is refused: reply and edit_message check a keyboard alike. */
+function assertCopyButtons(rows: Array<Array<{ text?: unknown; copy_text?: unknown } | undefined>> | undefined): void {
+  for (const btn of (rows ?? []).flat()) {
+    if (btn?.copy_text === undefined) continue
+    const problem = copyTextProblem(btn.copy_text)
+    if (problem) throw new Error(`copy button "${btn.text}" refused: ${problem}. A copy button copies one line of at most ${COPY_TEXT_MAX} characters; put a longer script in a file and copy the command that runs it.`)
+  }
 }
 
 // One record per message id Telegram gave back, in send order.
@@ -555,11 +602,7 @@ export async function runReply(
   deps.assertAllowedChat(chat_id)
   // A copy button is checked before anything is sent, so a bad one fails the
   // whole reply with its reason and never arrives as a button that copies nothing.
-  for (const btn of (reply_markup?.inline_keyboard ?? []).flat()) {
-    if (btn?.copy_text === undefined) continue
-    const problem = copyTextProblem(btn.copy_text)
-    if (problem) throw new Error(`copy button "${btn.text}" refused: ${problem}. A copy button copies one line of at most ${COPY_TEXT_MAX} characters; put a longer script in a file and copy the command that runs it.`)
-  }
+  assertCopyButtons(reply_markup?.inline_keyboard)
   // The reply is going out now: stop the "is composing" typing keepalive.
   deps.stopTyping(chat_id)
 
@@ -704,7 +747,9 @@ export async function runReply(
     sentIds.length === 1
       ? `sent (id: ${sentIds[0]})`
       : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
-  return { content: [{ type: 'text', text: result }] }
+  // The sent line stays the first line, exactly as it was; a note is a line after it.
+  const notes = await notesFor(deps.notes, { chat_id, thread_id: message_thread_id, text })
+  return { content: [{ type: 'text', text: [result, ...notes].join('\n') }] }
 }
 
 export type ReactApi = {
@@ -758,18 +803,60 @@ export type EditApi = {
   ): Promise<true | Edited>
 }
 
+/** The keyboard a message has now (no rows: none), or why the bridge cannot tell (keyboard-now.ts). */
+export type KeyboardNow =
+  | { known: true; markup: { inline_keyboard: Array<Array<Record<string, unknown>>> } }
+  | { known: false; why: string }
+
+/** What an edit says when it could not send the keyboard back. Telegram removes the keyboard of a message edited without one. */
+export const buttonsRemovedNote = (why: string): string => `its buttons, if it had any, were removed: ${why}`
+
+export type EditDeps = {
+  api: EditApi
+  assertAllowedChat: (chat_id: string) => void
+  tee?: Tee
+  links?: ReplyDeps['links']
+  /**
+   * The keyboard the message has now, by the post log (keyboard-now.ts). An
+   * edit that is given no reply_markup sends this one back, so the message
+   * keeps its buttons, frozen ones frozen. Absent: the edit sends none, as it
+   * did before there was one, and says nothing.
+   */
+  keyboard?: (chat_id: string, message_id: number) => KeyboardNow | Promise<KeyboardNow>
+}
+
 export async function runEditMessage(
-  deps: { api: EditApi; assertAllowedChat: (chat_id: string) => void; tee?: Tee; links?: ReplyDeps['links'] },
+  deps: EditDeps,
   args: Record<string, unknown>,
 ): Promise<{ content: Array<{ type: 'text'; text: string }> }> {
   const chat_id = args.chat_id as string
   deps.assertAllowedChat(chat_id)
+  // The keyboard the message is left with. Given: that one, checked as reply
+  // checks it, and an empty inline_keyboard removes the buttons on purpose.
+  // Not given: the one it has now. Unknown: none is sent, as before, and the
+  // result says the buttons were removed. Never a guess.
+  const given = (args.reply_markup as { inline_keyboard?: Array<Array<Record<string, unknown>>> } | undefined)?.inline_keyboard
+  let keyboard: { inline_keyboard: Array<Array<Record<string, unknown>>> } | undefined
+  let removed: string | undefined
+  if (Array.isArray(given)) {
+    assertCopyButtons(given)
+    keyboard = { inline_keyboard: given.map(row => row.map(btn => ({ ...btn }))) }
+  } else if (deps.keyboard && isGroupChatId(chat_id)) {
+    let now: KeyboardNow
+    try {
+      now = await deps.keyboard(chat_id, Number(args.message_id))
+    } catch (err) {
+      now = { known: false, why: `the post log could not be read (${err instanceof Error ? err.message : err})` }
+    }
+    if (!now.known) removed = buttonsRemovedNote(now.why)
+    else if (now.markup.inline_keyboard.length > 0) keyboard = now.markup
+  }
   const editFormat = (args.format as string | undefined) ?? 'text'
   const editParseMode = editFormat === 'markdownv2' ? 'MarkdownV2' as const : undefined
   // Linked as a reply is (part 2). The log keeps the text the agent wrote.
   const text = args.text as string
   const [linked] = linkChunks(text, [text], await readLinks(deps.links), editParseMode !== undefined, MAX_CHUNK_LIMIT)
-  const other = { ...(editParseMode ? { parse_mode: editParseMode } : {}), ...linkOptions(linked) }
+  const other = { ...(editParseMode ? { parse_mode: editParseMode } : {}), ...linkOptions(linked), ...(keyboard ? { reply_markup: keyboard } : {}) }
   const edited = await deps.api.editMessageText(
     chat_id,
     Number(args.message_id),
@@ -786,10 +873,12 @@ export async function runEditMessage(
       reply_to: msg?.reply_to_message?.message_id,
       text: args.text as string,
       edit: true,
+      // What the message was left with: the next edit reads it here.
+      reply_markup: keyboard,
       rendered: msg?.text,
       entities: msg?.entities,
       link_preview_options: msg?.link_preview_options,
     }))
   }
-  return { content: [{ type: 'text', text: `edited (id: ${id})` }] }
+  return { content: [{ type: 'text', text: `edited (id: ${id})${removed ? `\n${removed}` : ''}` }] }
 }

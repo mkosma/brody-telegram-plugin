@@ -150,6 +150,15 @@ export function teeKeyboard(markup: unknown): TeeKeyButton[][] {
 }
 
 /**
+ * The reply_markup an out line was written for, whole, on the entry under a
+ * symbol key. JSON cannot carry a symbol, so it never reaches the file: it is
+ * there for keyboard-now.ts, which remembers a copy button's text in memory
+ * so an edit can send the keyboard back. Symbol.for, so a reloaded outbound.ts
+ * and the server read the same key.
+ */
+export const RAW_MARKUP = Symbol.for('post-log-raw-markup')
+
+/**
  * One line for an outbound message, out or edit. `rendered` and `entities` are
  * Telegram's own text and entities for the message, from its answer to the
  * send or the edit: the only copy that can be put back exactly. Without
@@ -174,7 +183,7 @@ export function outEntry(p: {
   link_preview_options?: unknown
 }): Record<string, unknown> {
   const buttons = teeButtons(p.reply_markup)
-  return {
+  const entry: Record<string, unknown> = {
     ts: new Date().toISOString(),
     dir: 'out',
     chat_id: p.chat_id,
@@ -188,6 +197,9 @@ export function outEntry(p: {
     ...(p.rendered !== undefined ? { rendered: p.rendered, entities: p.entities ?? [] } : {}),
     ...(p.rendered !== undefined && p.link_preview_options !== undefined ? { link_preview_options: p.link_preview_options } : {}),
   }
+  // Not enumerable: a copy of the entry, and anything that compares or prints it, never sees it.
+  Object.defineProperty(entry, RAW_MARKUP, { value: p.reply_markup, enumerable: false })
+  return entry
 }
 
 type InboundMessage = {

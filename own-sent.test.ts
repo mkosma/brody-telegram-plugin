@@ -173,7 +173,7 @@ test('own sent: the server asks before the loop, and gates only the session hand
   }
   expect(gate).toBeLessThan(body.indexOf('mcp.notification({'))
   // Every out line the bridge writes goes through the one wrapped tee.
-  expect(src).toContain('const tee = ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick))')
+  expect(src).toContain('const tee = sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick)))')
   expect(src.match(/makeTee\(/g)?.length).toBe(1)
   // Seeded from this host's own post log, once the bot knows its name.
   expect(src).toContain('ownSent.seed({ dir: TEE_DIR, bot: info.username, stderr: s => process.stderr.write(s) })')
