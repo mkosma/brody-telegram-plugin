@@ -88,7 +88,9 @@ who-hears that has not landed, set WHO_HEARS_BIN_UNDER_TEST to its path.
 
 Extended for BRIEF-the-bridge-tells-an-agent-where-it-is-posting-2026-12-19
 (ids EK* for part A: an edit sends back the keyboard the message has now, the
-frozen one after his tap, and says so when it cannot tell).
+frozen one after his tap, and says so when it cannot tell; NT* for the notes
+a reply's result carries and never the post; NH* for part B, a topic where
+this bot hears only tagged posts).
 
 Each revert is applied to a COPY of this tree in a temp dir (node_modules is
 symlinked in), never to the tree itself. A revert whose text is not found
@@ -1916,6 +1918,46 @@ REVERTS = [
      "    const mine = (before ? this.bounded(before) : Promise.resolve()).then(change)",
      "    const mine = Promise.resolve().then(change)",
      'message turns: changes to one message run one at a time in order, another message does not wait, and a failure or a hung change does not stop the next'),
+    ('NT1', 'notes ride the result', 'outbound.ts',
+     "  return { content: [{ type: 'text', text: [result, ...notes].join('\\n') }] }",
+     "  return { content: [{ type: 'text', text: result }] }",
+     'notes: the sent line stays the first line exactly, a note is a line after it, and the post is what the agent wrote'),
+    ('NT2', 'sent line first', 'outbound.ts',
+     "text: [result, ...notes].join('\\n') }] }",
+     "text: [...notes, result].join('\\n') }] }",
+     'notes: the sent line stays the first line exactly, a note is a line after it, and the post is what the agent wrote'),
+    ('NT3', 'never a private chat', 'outbound.ts',
+     "  if (!notes || !isGroupChatId(post.chat_id)) return []\n",
+     "  if (!notes) return []\n",
+     'notes: never on a private chat'),
+    ('NT4', 'a failure is contained', 'outbound.ts',
+     "    process.stderr.write(`telegram channel: the notes for a reply failed (post unaffected): ${err}\\n`)\n    return []\n",
+     "    throw err\n",
+     'notes: a failure in the notes leaves the plain sent result, and one line on stderr'),
+    ('NT5', 'bounded wait', 'outbound.ts',
+     "    const got = await Promise.race([Promise.resolve().then(() => notes(post)), late])",
+     "    const got = await Promise.resolve().then(() => notes(post))",
+     'notes: a reply never waits on its notes past the bound of the reads behind them'),
+    ('NT6', 'notes wiring', 'server.ts',
+     ", notes: p => replyNotes(noteDeps, p) },",
+     " },",
+     'end to end, unheard: a reply into a topic this bot is absent from carries the note, one into a topic it is present in does not, and the post is unchanged'),
+    ('NH1', 'unheard note', 'post-notes.ts',
+     "  if (!hearsUntagged(deps, post)) notes.push(UNHEARD_NOTE)\n",
+     "",
+     'unheard: a reply into a topic where this bot hears only tagged posts says so, word for word'),
+    ('NH2', 'heard topic is quiet', 'post-notes.ts',
+     "  if (!hearsUntagged(deps, post)) notes.push(UNHEARD_NOTE)\n",
+     "  notes.push(UNHEARD_NOTE)\n",
+     'unheard: a reply into a topic this bot hears every post in adds nothing'),
+    ('NH3', "the gate's own rule", 'post-notes.ts',
+     "  const chat = { id: post.chat_id, is_forum: deps.isForum(post.chat_id) }",
+     "  const chat = { id: post.chat_id, is_forum: true }",
+     'unheard: presence is decided as the gate decides it: the General topic, a group that is no forum, and a group allowFrom'),
+    ('NH4', 'forum learned', 'server.ts',
+     "  if (ctx.chat && 'is_forum' in ctx.chat && ctx.chat.is_forum === true) forumChats.add(String(ctx.chat.id))\n",
+     "",
+     'end to end, unheard: a reply into a topic this bot is absent from carries the note, one into a topic it is present in does not, and the post is unchanged'),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)

@@ -97,6 +97,10 @@ After a tap the bridge edits the message's keyboard: the chosen button becomes "
 
 An edit keeps the buttons. Telegram removes the keyboard of a message edited without one, so `edit_message` sends back the keyboard the message has now: the one in the newest line of this bot's post log for that message, which is the frozen one after a tap (`keyboard-now.ts`). When the log cannot say (no line for the message, a line that does not parse, or a copy button sent before the last restart, whose text the log never holds), the edit sends none, as it did before, and its result adds `its buttons, if it had any, were removed: <why>`. The bridge's own changes to one message run one at a time, so a tap that lands while an edit is being sent is frozen after the edit and not undone by it. A program outside the bridge that changes a keyboard with the bot's token and writes no post-log line leaves the log stale.
 
+The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (id: N)` stays the first line, exactly as it was, and each note is a line after it. A note is text in the tool's result and nothing else: no post is refused, changed, delayed or added to, the notes are asked for after the whole reply has gone out, the result waits on them for two seconds at most, and any failure in them leaves the plain result. There are none on a private chat.
+
+- In a topic where this bot hears only tagged posts, the note says his typed answer will reach the agent only as a reply to that message or with its name in it. Presence is this bot's own access, decided by the function its gate uses.
+
 Inbound messages trigger a typing indicator automatically - Telegram shows
 "botname is typing…" while the assistant works on a response.
 

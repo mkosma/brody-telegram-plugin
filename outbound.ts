@@ -466,6 +466,44 @@ export type ReplyDeps = {
   links?: () => Promise<HuddleLinks | undefined>
   /** Told of each text message sent, so pin_message knows this bot's own posts (pin.ts). */
   sent?: (post: { chat_id: string; thread_id: number | undefined; message_id: number; text: string }) => void
+  /**
+   * What the agent is told about where it just posted (post-notes.ts): lines
+   * added to the result after its first. Asked once the whole reply has gone
+   * out to a group, and waited on for NOTES_TIMEOUT_MS at most. Absent, late or
+   * throwing, the result is the plain sent line.
+   */
+  notes?: (post: NotePost) => Promise<string[]> | string[]
+}
+
+/** A reply that went out, as the notes are asked about it: the text is the agent's own. */
+export type NotePost = { chat_id: string; thread_id: number | undefined; text: string }
+
+/** The longest a reply's result waits on its notes after the post has gone out: the bound of the reads behind them (responder.ts, ACCESS_TIMEOUT_MS). */
+export const NOTES_TIMEOUT_MS = 2_000
+
+/**
+ * The notes for one sent reply, or none. Never throws and never waits past
+ * `timeoutMs`: the post is out already, and nothing here can refuse, change or
+ * delay it. Never for a private chat. A failure anywhere in a note's code
+ * costs one stderr line and leaves the plain result.
+ */
+export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeoutMs: number = NOTES_TIMEOUT_MS): Promise<string[]> {
+  if (!notes || !isGroupChatId(post.chat_id)) return []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const late = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), timeoutMs) })
+    const got = await Promise.race([Promise.resolve().then(() => notes(post)), late])
+    if (got === 'late') {
+      process.stderr.write(`telegram channel: the notes for a reply were not ready in ${timeoutMs}ms (post unaffected)\n`)
+      return []
+    }
+    return Array.isArray(got) ? got.filter((n): n is string => typeof n === 'string' && n.length > 0) : []
+  } catch (err) {
+    process.stderr.write(`telegram channel: the notes for a reply failed (post unaffected): ${err}\n`)
+    return []
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Bot API: CopyTextButton.text is 1-256 characters. */
@@ -709,7 +747,9 @@ export async function runReply(
     sentIds.length === 1
       ? `sent (id: ${sentIds[0]})`
       : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
-  return { content: [{ type: 'text', text: result }] }
+  // The sent line stays the first line, exactly as it was; a note is a line after it.
+  const notes = await notesFor(deps.notes, { chat_id, thread_id: message_thread_id, text })
+  return { content: [{ type: 'text', text: [result, ...notes].join('\n') }] }
 }
 
 export type ReactApi = {

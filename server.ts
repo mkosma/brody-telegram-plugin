@@ -62,6 +62,7 @@ import { SentPosts, loggedPost, filePinStore, runPinMessage, runUnpinMessage, ru
 import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
+import { replyNotes, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
@@ -843,6 +844,15 @@ const huddleLinks = () => {
   return linksReader.read()
 }
 
+// What a reply's result tells the agent about where it posted (post-notes.ts).
+// A chat is a forum when a message from it said so since launch, or when any
+// topic of it has a known title: only a forum has topics.
+const forumChats = new Set<string>()
+const noteDeps: NoteDeps = {
+  access: () => loadAccess(),
+  isForum: chat_id => forumChats.has(chat_id) || topicTitles.knowsChat(chat_id),
+}
+
 // The arguments of reply or edit_message with their keyboard checked and, for
 // separate questions, marked (button-state.ts). Throws for a bad callback_data.
 const withCheckedKeyboard = (args: Record<string, unknown>): Record<string, unknown> => args.reply_markup
@@ -871,7 +881,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // here, and a bad callback_data refuses the reply before anything is sent.
         const replyArgs = withCheckedKeyboard(args)
         return await runReply(
-          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }) },
+          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), notes: p => replyNotes(noteDeps, p) },
           replyArgs,
         )
       }
@@ -1784,6 +1794,7 @@ async function handleInbound(
   if (ctx.chat && 'title' in ctx.chat && ctx.chat.title) groupTitles.set(String(ctx.chat.id), ctx.chat.title)
   // A message in a forum topic names the topic through its root (topic-titles.ts).
   if (ctx.chat && isGroupChatType(ctx.chat.type)) topicTitles.see(String(ctx.chat.id), ctx.message)
+  if (ctx.chat && 'is_forum' in ctx.chat && ctx.chat.is_forum === true) forumChats.add(String(ctx.chat.id))
 
   const teeArgs = { message: ctx.message, chat: ctx.chat, from: ctx.from, text, tee }
 

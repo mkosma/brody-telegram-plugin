@@ -100,6 +100,13 @@ export class TopicTitles {
     return this.all.get(titleKey(chat_id, thread_id))?.name
   }
 
+  /** Is any topic of this chat known? Only a forum has topics, so a chat with one is a forum. */
+  knowsChat(chat_id: string | number): boolean {
+    const prefix = `${chat_id}:`
+    for (const k of this.all.keys()) if (k.startsWith(prefix)) return true
+    return false
+  }
+
   /** Record a sighting. Writes this bot's file only when the name is new or changed. */
   learn(chat_id: string | number, thread_id: number, name: string): void {
     const k = titleKey(chat_id, thread_id)
