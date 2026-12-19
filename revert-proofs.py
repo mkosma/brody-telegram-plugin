@@ -86,6 +86,10 @@ The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
 who-hears that has not landed, set WHO_HEARS_BIN_UNDER_TEST to its path.
 
+Extended for BRIEF-the-bridge-tells-an-agent-where-it-is-posting-2026-12-19
+(ids EK* for part A: an edit sends back the keyboard the message has now, the
+frozen one after his tap, and says so when it cannot tell).
+
 Each revert is applied to a COPY of this tree in a temp dir (node_modules is
 symlinked in), never to the tree itself. A revert whose text is not found
 exactly once is an error, not a pass: a revert that changes nothing proves
@@ -1643,8 +1647,8 @@ REVERTS = [
      'relay, sent:',
      'end to end: reply and edit_message link "on 47 and agents#1" from the links file huddle wrote'),
     ('LK26', 'edit is wired to the file', 'server.ts',
-     'assertAllowedChat, tee, links: huddleLinks }, args)',
-     'assertAllowedChat, tee }, args)',
+     'assertAllowedChat, tee, links: huddleLinks, keyboard:',
+     'assertAllowedChat, tee, keyboard:',
      'end to end: reply and edit_message link "on 47 and agents#1" from the links file huddle wrote'),
     ('LK27', 'the file is on maxi', 'outbound.ts',
      "join(process.env.MAXI || homedir(), '.agents'",
@@ -1860,6 +1864,58 @@ REVERTS = [
      "const VERSIONED = /\\/claude\\/versions\\/\\d+(\\.\\d+)*$/\n",
      "const VERSIONED = /\\/versions\\/\\d+(\\.\\d+)*$/\n",
      "channel role: what counts as claude, and what names the channel"),
+    ('EK1', 'edit keeps buttons', 'outbound.ts',
+     "...linkOptions(linked), ...(keyboard ? { reply_markup: keyboard } : {}) }",
+     "...linkOptions(linked) }",
+     'edit keeps buttons: an edit of a post with buttons sends its keyboard back, and logs it'),
+    ('EK2', 'newest line wins', 'keyboard-now.ts',
+     "  for (let i = lines.length - 1; i >= 0; i--) {",
+     "  for (let i = 0; i < lines.length; i++) {",
+     'edit keeps buttons: an edit after his tap sends the frozen keyboard, never the live one'),
+    ('EK3', 'unknown says so', 'outbound.ts',
+     "    if (!now.known) removed = buttonsRemovedNote(now.why)\n",
+     "    if (!now.known) removed = undefined\n",
+     'edit keeps buttons: an edit of an unknown message edits as before and says its buttons were removed'),
+    ('EK4', 'never a guess', 'keyboard-now.ts',
+     "      return { damaged: true }\n",
+     "      continue\n",
+     'edit keeps buttons: the bridge never guesses a keyboard'),
+    ('EK5', 'copy from memory', 'keyboard-now.ts',
+     "    if (mine && JSON.stringify(teeKeyboard(mine)) === JSON.stringify(logged)) return { known: true, markup: mine }\n",
+     "",
+     "edit keeps buttons: a copy button is put back from this process's memory, and its text never reaches the log"),
+    ('EK6', 'memory never decides', 'keyboard-now.ts',
+     "    if (mine && JSON.stringify(teeKeyboard(mine)) === JSON.stringify(logged)) return",
+     "    if (mine) return",
+     "edit keeps buttons: a copy button is put back from this process's memory, and its text never reaches the log"),
+    ('EK7', 'empty removes', 'outbound.ts',
+     "    else if (now.markup.inline_keyboard.length > 0) keyboard = now.markup\n",
+     "    else keyboard = now.markup\n",
+     'edit keeps buttons: a post with no buttons is edited with none and no note'),
+    ('EK8', 'edit copy check', 'outbound.ts',
+     "    assertCopyButtons(given)\n",
+     "",
+     'edit keeps buttons: a copy button given with the edit is checked as reply checks it, and nothing is sent'),
+    ('EK9', 'edit wiring', 'server.ts',
+     ", keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id) },",
+     " },",
+     'end to end, edit keeps buttons: an edit keeps the keyboard, an edit after his tap keeps the frozen one, and an unknown message says so'),
+    ('EK10', 'freeze is logged', 'server.ts',
+     "        logGroupEdit(tapMsg, edited, m)\n",
+     "",
+     'end to end, edit keeps buttons: an edit keeps the keyboard, an edit after his tap keeps the frozen one, and an unknown message says so'),
+    ('EK11', 'one at a time', 'server.ts',
+     "  return msg ? messageTurns.run(String(msg.chat.id), msg.message_id, change) : change()\n",
+     "  return change()\n",
+     'end to end, edit keeps buttons: a tap that lands while an edit is being sent is frozen after the edit, and stays frozen'),
+    ('EK12', 'edit schema', 'server.ts',
+     "      ...reply.reply_markup,\n",
+     "",
+     'end to end, edit keeps buttons: edit_message declares the keyboard reply declares, style and copy_text included'),
+    ('EK13', 'turns in order', 'keyboard-now.ts',
+     "    const mine = (before ? this.bounded(before) : Promise.resolve()).then(change)",
+     "    const mine = Promise.resolve().then(change)",
+     'message turns: changes to one message run one at a time in order, another message does not wait, and a failure or a hung change does not stop the next'),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)

@@ -124,7 +124,7 @@ test('wiring: only the bridge of WATCH_AGENT builds the kick, and the tee and th
   const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   expect(WATCH_AGENT).toBe('Werner')
   expect(src).toContain('const breakdownKick = ACCESS_AGENT === WATCH_AGENT')
-  expect(src).toContain('const tee = ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick))')
+  expect(src).toContain('const tee = sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick)))')
   expect(src).toContain('onSignal: breakdownKick ? () => breakdownKick.signal() : undefined')
 })
 
