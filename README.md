@@ -100,6 +100,7 @@ An edit keeps the buttons. Telegram removes the keyboard of a message edited wit
 The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (id: N)` stays the first line, exactly as it was, and each note is a line after it. A note is text in the tool's result and nothing else: no post is refused, changed, delayed or added to, the notes are asked for after the whole reply has gone out, the result waits on them for two seconds at most, and any failure in them leaves the plain result. There are none on a private chat.
 
 - In a topic where this bot hears only tagged posts, the note says his typed answer will reach the agent only as a reply to that message or with its name in it. Presence is this bot's own access, decided by the function its gate uses.
+- In a topic the owners record (`agents/topics/owners.json` in the agents repo) gives to another agent, the note names the owner. It is left out when Monty's newest post there within 24 hours, or the owner's, tags this agent, names it or replies to it, and when the reply is at most two lines with a link to another topic (`https://t.me/c/<chat>/<topic>/<message>`). Who posted there is read from the post logs by `tail-fleet-posts --json`, bounded at two seconds like the owners read. An owners record that cannot be read adds no note and writes one line to stderr.
 
 Inbound messages trigger a typing indicator automatically - Telegram shows
 "botname is typing…" while the assistant works on a response.

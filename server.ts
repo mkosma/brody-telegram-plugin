@@ -55,14 +55,14 @@ import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
 import { OwnSent, reactionIsOurs, notOursEntry } from './own-sent.ts'
 import { recordGroupAdmin } from './group-admin.ts'
 import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT_FALLBACK_OWNER, type OmfTapDeps, type TapLookupDeps } from './omf-tap.ts'
-import { responderFor, veraAccessReader, veraAccessPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
+import { responderFor, veraAccessReader, veraAccessPath, ownersReader, ownersPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
 import { SeenPosts, PeerLimiter, montyPosted, pollPeerPosts, postKey, PEER_POLL_MS, type PeerDeps, type MontyDeps } from './peer-posts.ts'
 import { inboundContext, INBOUND_CONTEXT_CMD, type ContextDeps } from './inbound-context.ts'
 import { SentPosts, loggedPost, filePinStore, runPinMessage, runUnpinMessage, runListPins, releaseOnAnswer, sweepPins, PIN_SWEEP_MS, type PinDeps, type SweepDeps } from './pin.ts'
 import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
-import { replyNotes, type NoteDeps } from './post-notes.ts'
+import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
@@ -851,6 +851,14 @@ const forumChats = new Set<string>()
 const noteDeps: NoteDeps = {
   access: () => loadAccess(),
   isForum: chat_id => forumChats.has(chat_id) || topicTitles.knowsChat(chat_id),
+  agent: ACCESS_AGENT,
+  bot: () => botUsername,
+  // The owners record by the responder's own bounded reader, and the topic's
+  // last day by the post logs' one reader (peer-posts.ts), bounded alike.
+  readOwners: ownersReader({ run: spawnOutput, ...ownersPath() }),
+  roster: () => readRoster(),
+  posts: topicPostsReader({ run: spawnOutput }),
+  ownMessage: (chat_id, message_id) => ownSent.has(chat_id, message_id),
 }
 
 // The arguments of reply or edit_message with their keyboard checked and, for

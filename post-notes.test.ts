@@ -9,12 +9,12 @@
  */
 
 import { test, expect, afterAll, setDefaultTimeout } from 'bun:test'
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from 'fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { runReply, notesFor, NOTES_TIMEOUT_MS, type ReplyDeps } from './outbound.ts'
-import { replyNotes, hearsUntagged, UNHEARD_NOTE, type NoteDeps, type NotePost } from './post-notes.ts'
-import { ACCESS_TIMEOUT_MS } from './responder.ts'
+import { replyNotes, hearsUntagged, pointsElsewhere, topicPostsReader, ownerNote, UNHEARD_NOTE, RECENT_MS, type NoteDeps, type NotePost, type LogRecord } from './post-notes.ts'
+import { ACCESS_TIMEOUT_MS, type OwnersRead } from './responder.ts'
 import type { GroupPolicy } from './group-gate.ts'
 
 setDefaultTimeout(60_000)
@@ -29,13 +29,44 @@ const groupsOpenIn = (...threads: string[]): Record<string, GroupPolicy> => ({
   [GROUP]: { requireMention: true, allowFrom: [], threads: Object.fromEntries(threads.map(t => [t, { requireMention: false }])) },
 })
 
-function noteDeps(over: Partial<NoteDeps> = {}): NoteDeps {
+const ROSTER = ['Vera', 'Werner', 'Maya', 'Taiichi', 'Grady', 'Brody', 'Page']
+const NOW = Date.parse('2026-12-19T18:00:00Z')
+const ago = (ms: number) => new Date(NOW - ms).toISOString()
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+/** The owners record: thread -> agent. */
+const ownersOf = (owners: Record<string, string>): OwnersRead => ({ ok: true, record: { chat_id: GROUP, owners } })
+
+/** A post of Monty's in a topic, as a bridge logs it. */
+const his = (thread: number, message_id: number, text: string, o: { at?: number; reply_to?: number } = {}): LogRecord =>
+  ({ ts: ago(o.at ?? 10 * MIN), dir: 'in', chat_id: GROUP, thread_id: thread, message_id, reply_to: o.reply_to ?? null, from_user: 'monty', from_id: MONTY, from_is_bot: false, text, delivered: true, bot: 'MK_MayaBot' })
+/** A post a fleet bot sent, as its own bridge logs it. */
+const bots = (agent: string, thread: number, message_id: number, text: string, o: { at?: number; reply_to?: number; edit?: boolean } = {}): LogRecord =>
+  ({ ts: ago(o.at ?? 10 * MIN), dir: 'out', chat_id: GROUP, thread_id: thread, message_id, reply_to: o.reply_to ?? null, text, edit: o.edit ?? false, keyboard: [], bot: `MK_${agent}Bot` })
+
+/** Grady's bridge, present in topics 40, 41 and 42, so only the note under test can appear. */
+function noteDeps(over: Partial<NoteDeps> & { owners?: Record<string, string>; log?: LogRecord[] } = {}): NoteDeps & { errs: string[] } {
+  const errs: string[] = []
+  const { owners, log, ...rest } = over
   return {
-    access: () => ({ allowFrom: [MONTY], groups: groupsOpenIn('40') }),
+    access: () => ({ allowFrom: [MONTY], groups: groupsOpenIn('40', '41', '42', 'general') }),
     isForum: () => true,
-    ...over,
+    agent: ME,
+    bot: () => `MK_${ME}Bot`,
+    readOwners: async () => ownersOf(owners ?? {}),
+    roster: () => ROSTER,
+    posts: async () => log ?? [],
+    ownMessage: (_c, message_id) => message_id === 7000,
+    now: () => NOW,
+    stderr: l => { errs.push(l) },
+    errs,
+    ...rest,
   }
 }
+
+/** The same bridge, present in topic 40 alone: the access part B's tests turn on. */
+const absentDeps = (over: Parameters<typeof noteDeps>[0] = {}) => noteDeps({ access: () => ({ allowFrom: [MONTY], groups: groupsOpenIn('40') }), ...over })
 
 const post = (thread_id: number | undefined, text = 'Done.', chat_id = GROUP): NotePost => ({ chat_id, thread_id, text })
 
@@ -123,50 +154,180 @@ test('notes: a reply never waits on its notes past the bound of the reads behind
 // --- part B: you can't hear him here ---------------------------------------------------
 
 test('unheard: a reply into a topic where this bot hears only tagged posts says so, word for word', async () => {
-  expect(await replyNotes(noteDeps(), post(41))).toEqual([
+  expect(await replyNotes(absentDeps(), post(41))).toEqual([
     "You don't hear untagged posts in this topic. His typed answer reaches you only as a reply to this message or with your name in it. If you need an answer, say so in the post, or take it to a topic you hear.",
   ])
-  const r = replyWith(p => replyNotes(noteDeps(), p))
+  const r = replyWith(p => replyNotes(absentDeps(), p))
   expect(await r.reply({ message_thread_id: 41 })).toBe(`sent (id: 500)\n${UNHEARD_NOTE}`)
 })
 
 test('unheard: a reply into a topic this bot hears every post in adds nothing', async () => {
-  expect(await replyNotes(noteDeps(), post(40))).toEqual([])
-  const r = replyWith(p => replyNotes(noteDeps(), p))
+  expect(await replyNotes(absentDeps(), post(40))).toEqual([])
+  const r = replyWith(p => replyNotes(absentDeps(), p))
   expect(await r.reply({ message_thread_id: 40 })).toBe('sent (id: 500)')
 })
 
 test('unheard: presence is decided as the gate decides it: the General topic, a group that is no forum, and a group allowFrom', async () => {
   // A forum's General topic has no thread id, and is present only by its own "general" entry.
-  expect(hearsUntagged(noteDeps(), post(undefined))).toBe(false)
-  expect(hearsUntagged(noteDeps({ access: () => ({ allowFrom: [MONTY], groups: groupsOpenIn('general') }) }), post(undefined))).toBe(true)
+  expect(hearsUntagged(absentDeps(), post(undefined))).toBe(false)
+  expect(hearsUntagged(absentDeps({ access: () => ({ allowFrom: [MONTY], groups: groupsOpenIn('general') }) }), post(undefined))).toBe(true)
   // In a forum the group's own setting opens no topic; in a group that is no forum it is the setting.
   const groupOpen = () => ({ allowFrom: [MONTY], groups: { [GROUP]: { requireMention: false, allowFrom: [] } } })
-  expect(hearsUntagged(noteDeps({ access: groupOpen, isForum: () => true }), post(41))).toBe(false)
-  expect(hearsUntagged(noteDeps({ access: groupOpen, isForum: () => false }), post(41))).toBe(true)
+  expect(hearsUntagged(absentDeps({ access: groupOpen, isForum: () => true }), post(41))).toBe(false)
+  expect(hearsUntagged(absentDeps({ access: groupOpen, isForum: () => false }), post(41))).toBe(true)
   // A group that lets only someone else in does not hear him, open thread or not.
   const others = () => ({ allowFrom: [MONTY], groups: { [GROUP]: { requireMention: true, allowFrom: ['999'], threads: { '40': { requireMention: false } } } } })
-  expect(hearsUntagged(noteDeps({ access: others }), post(40))).toBe(false)
+  expect(hearsUntagged(absentDeps({ access: others }), post(40))).toBe(false)
   // A chat this bot has no entry for hears nothing.
-  expect(hearsUntagged(noteDeps(), post(40, 'Done.', '-100999'))).toBe(false)
+  expect(hearsUntagged(absentDeps(), post(40, 'Done.', '-100999'))).toBe(false)
 })
 
 test('unheard: an access reader that throws leaves the plain sent result', async () => {
-  const r = replyWith(p => replyNotes(noteDeps({ access: () => { throw new Error('access.json unreadable') } }), p))
+  const r = replyWith(p => replyNotes(absentDeps({ access: () => { throw new Error('access.json unreadable') } }), p))
   let text = ''
   const err = await stderrOf(async () => { text = await r.reply({ message_thread_id: 41 }) })
   expect(text).toBe('sent (id: 500)')
   expect(err).toContain('access.json unreadable')
-  const f = replyWith(p => replyNotes(noteDeps({ isForum: () => { throw new Error('no forum record') } }), p))
+  const f = replyWith(p => replyNotes(absentDeps({ isForum: () => { throw new Error('no forum record') } }), p))
   expect(await stderrOf(async () => { text = await f.reply({ message_thread_id: 41 }) })).toContain('no forum record')
   expect(text).toBe('sent (id: 500)')
+})
+
+// --- part C: this is another agent's topic ---------------------------------------------
+
+const MAYAS = { owners: { '41': 'Maya', '40': ME } }
+
+test("owner: a reply into a topic the owners record gives to another agent names the owner, word for word", async () => {
+  expect(await replyNotes(noteDeps(MAYAS), post(41))).toEqual([
+    "This is Maya's topic. Stay only if Monty or Maya asked you in; otherwise one or two lines with a link, and take the rest to your own topic.",
+  ])
+  const r = replyWith(p => replyNotes(noteDeps(MAYAS), p))
+  expect(await r.reply({ message_thread_id: 41 })).toBe(`sent (id: 500)\n${ownerNote('Maya')}`)
+  // With the unheard note, when this bot is absent there too: that one first.
+  expect(await replyNotes(absentDeps(MAYAS), post(41))).toEqual([UNHEARD_NOTE, ownerNote('Maya')])
+})
+
+test("owner: no note in this agent's own topic, in a topic with no owner, or in another chat", async () => {
+  expect(await replyNotes(noteDeps(MAYAS), post(40))).toEqual([])
+  expect(await replyNotes(noteDeps(MAYAS), post(42))).toEqual([])
+  expect(await replyNotes(noteDeps({ ...MAYAS, access: () => ({ allowFrom: [MONTY], groups: { '-100999': { requireMention: false, allowFrom: [] } } }), isForum: () => false }), post(41, 'Done.', '-100999'))).toEqual([])
+})
+
+test("owner: left out when Monty's newest post there within 24 hours tags this agent, names it, or replies to it", async () => {
+  const quiet = async (log: LogRecord[]) => (await replyNotes(noteDeps({ ...MAYAS, log }), post(41))).length === 0
+  expect(await quiet([his(41, 900, '@MK_GradyBot can you look at this?')])).toBe(true)
+  expect(await quiet([his(41, 900, '@grady look')])).toBe(true)
+  expect(await quiet([his(41, 900, 'Grady what do you think?')])).toBe(true)
+  expect(await quiet([his(41, 900, 'yes go on', { reply_to: 7000 })])).toBe(true)
+  // Not when it tags someone else, replies to someone else's message, or says nothing to this agent.
+  expect(await quiet([his(41, 900, '@MK_PageBot can you look at this?')])).toBe(false)
+  expect(await quiet([his(41, 900, 'yes go on', { reply_to: 7001 })])).toBe(false)
+  expect(await quiet([his(41, 900, 'lovely track')])).toBe(false)
+  // His NEWEST post decides: an older tag under a newer post to someone else is no invitation now.
+  expect(await quiet([his(41, 900, 'Grady what do you think?', { at: 2 * HOUR }), his(41, 901, 'thanks Maya', { at: HOUR })])).toBe(false)
+  // Within 24 hours.
+  expect(await quiet([his(41, 900, 'Grady what do you think?', { at: 23 * HOUR })])).toBe(true)
+  expect(await quiet([his(41, 900, 'Grady what do you think?', { at: 25 * HOUR })])).toBe(false)
+  // In that topic, from him: another topic's tag, a bot's post in his name, a tap row and another user are not it.
+  expect(await quiet([his(40, 900, 'Grady what do you think?')])).toBe(false)
+  expect(await quiet([{ ...his(41, 900, 'Grady what do you think?'), from_id: '999' }])).toBe(false)
+  expect(await quiet([{ ...his(41, 900, 'Grady what do you think?'), from_is_bot: true }])).toBe(false)
+  expect(await quiet([his(41, 900, 'Grady what do you think?'), { ts: ago(MIN), dir: 'in', type: 'tap', chat_id: GROUP, thread_id: 41, tap_on: 950, user_id: MONTY, data: 'x' }])).toBe(true)
+})
+
+test("owner: left out when the owner's newest post there within 24 hours tags this agent, names it, or replies to it", async () => {
+  const quiet = async (log: LogRecord[]) => (await replyNotes(noteDeps({ ...MAYAS, log }), post(41))).length === 0
+  expect(await quiet([bots('Maya', 41, 910, '@MK_GradyBot is the bridge dropping these?')])).toBe(true)
+  expect(await quiet([bots('Maya', 41, 910, 'Grady, is the bridge dropping these?')])).toBe(true)
+  expect(await quiet([bots('Maya', 41, 910, 'Go on.', { reply_to: 7000 })])).toBe(true)
+  expect(await quiet([bots('Maya', 41, 910, 'Now playing: Fugazi')])).toBe(false)
+  // Another agent's tag there is not the owner's, nor Monty's.
+  expect(await quiet([bots('Page', 41, 910, '@MK_GradyBot is the bridge dropping these?')])).toBe(false)
+  // The owner's NEWEST post decides, as its latest line has it, and only within 24 hours.
+  expect(await quiet([bots('Maya', 41, 910, 'Grady, look', { at: 2 * HOUR }), bots('Maya', 41, 911, 'Now playing: Fugazi', { at: HOUR })])).toBe(false)
+  expect(await quiet([bots('Maya', 41, 910, 'Now playing', { at: 2 * HOUR }), bots('Maya', 41, 910, 'Grady, look', { at: HOUR, edit: true })])).toBe(true)
+  expect(await quiet([bots('Maya', 41, 910, 'Grady, look', { at: 25 * HOUR })])).toBe(false)
+  // Either one is enough: his newest post is to Maya, and hers asks this agent in.
+  expect(await quiet([his(41, 900, 'thanks Maya'), bots('Maya', 41, 910, 'Grady, look')])).toBe(true)
+})
+
+test('owner: left out for at most two lines with a link to another topic, and the post logs are not read for it', async () => {
+  let reads = 0
+  const deps = () => noteDeps({ ...MAYAS, posts: async () => { reads++; return [] } })
+  const quiet = async (text: string, thread = 41) => (await replyNotes(deps(), post(thread, text))).length === 0
+  expect(await quiet('Taking this to Fleet R&D: https://t.me/c/4286764447/9648/12001')).toBe(true)
+  expect(await quiet('Not here.\n\nContinued at https://t.me/c/4286764447/9648/12001')).toBe(true)
+  expect(await quiet('Continued [in my topic](https://t.me/c/4286764447/1656/12001)')).toBe(true)
+  expect(await quiet('Continued at https://t\\.me/c/4286764447/1656/12001')).toBe(true)
+  expect(reads).toBe(0)
+  // Three lines, a link back into this same topic, a link that names no topic, and no link at all.
+  expect(await quiet('One.\nTwo.\nhttps://t.me/c/4286764447/9648/12001')).toBe(false)
+  expect(await quiet('See https://t.me/c/4286764447/41/12001')).toBe(false)
+  expect(await quiet('See https://t.me/c/4286764447/12001')).toBe(false)
+  expect(await quiet('See https://example.com/9648/12001')).toBe(false)
+  expect(await quiet('Two lines.\nNo link.')).toBe(false)
+  // General is topic 1 in a link, and a topic of another chat is another topic.
+  expect(pointsElsewhere(post(undefined, 'See https://t.me/c/4286764447/1/12001'))).toBe(false)
+  expect(pointsElsewhere(post(undefined, 'See https://t.me/c/4286764447/40/12001'))).toBe(true)
+  expect(pointsElsewhere(post(41, 'See https://t.me/c/999/41/12001'))).toBe(true)
+})
+
+test('owner: an owners record that cannot be read adds no note and one line on stderr, and the unheard note still stands', async () => {
+  const deps = absentDeps({ readOwners: async () => ({ ok: false, why: 'timed out' }), log: [] })
+  expect(await replyNotes(deps, post(41))).toEqual([UNHEARD_NOTE])
+  expect(deps.errs).toEqual(['telegram channel: no note on whose topic a reply went to: the topic owners record could not be read: timed out\n'])
+})
+
+test('owner: post logs that cannot be read show no invitation, so the note is given, with one line on stderr', async () => {
+  const deps = noteDeps({ ...MAYAS, posts: async () => undefined })
+  expect(await replyNotes(deps, post(41))).toEqual([ownerNote('Maya')])
+  expect(deps.errs.length).toBe(1)
+  expect(deps.errs[0]).toContain('the post logs could not be read')
+})
+
+test('owner: an owners reader or a post reader that throws leaves the plain sent result', async () => {
+  for (const broken of [
+    noteDeps({ ...MAYAS, readOwners: async () => { throw new Error('owners reader broke') } }),
+    noteDeps({ ...MAYAS, posts: async () => { throw new Error('post reader broke') } }),
+    noteDeps({ ...MAYAS, log: [his(41, 900, 'hello')], roster: () => { throw new Error('roster broke') } }),
+    noteDeps({ ...MAYAS, log: [his(41, 900, 'hello', { reply_to: 7000 })], ownMessage: () => { throw new Error('own-sent broke') } }),
+  ]) {
+    const r = replyWith(p => replyNotes(broken, p))
+    let text = ''
+    const err = await stderrOf(async () => { text = await r.reply({ message_thread_id: 41 }) })
+    expect(text).toBe('sent (id: 500)')
+    expect(err).toContain('broke')
+    expect(r.sent.length).toBe(1)
+  }
+})
+
+test('owner: a bridge that does not know its agent gives no owner note', async () => {
+  expect(await replyNotes(noteDeps({ ...MAYAS, agent: '<Agent>' }), post(41))).toEqual([])
+})
+
+test("post reader: one topic's last 24 hours from the fleet's one reader, bounded like the owners read, and never a partial list", async () => {
+  const calls: Array<{ argv: string[]; timeoutMs: number }> = []
+  const lines = [his(41, 900, 'in 41'), his(40, 901, 'in 40'), { ...his(41, 902, 'another chat'), chat_id: '-100999' }, { ...his(41, 903, 'general'), thread_id: null }]
+  const run = (rc: number, truncated = false) => async (argv: string[], timeoutMs: number) => {
+    calls.push({ argv, timeoutMs })
+    return { rc, stdout: lines.map(l => JSON.stringify(l)).join('\n') + '\nnot json\n', stderr: '', truncated }
+  }
+  const read = topicPostsReader({ run: run(0), bin: '/x/tail-fleet-posts', now: () => NOW })
+  expect((await read(GROUP, 41))!.map(e => e.message_id)).toEqual([900])
+  expect(calls[0]).toEqual({ argv: ['/x/tail-fleet-posts', '--json', '--since', new Date(NOW - RECENT_MS).toISOString(), '--thread', '41'], timeoutMs: ACCESS_TIMEOUT_MS })
+  // General has no thread id: no --thread, and only the posts with none.
+  expect((await read(GROUP, undefined))!.map(e => e.message_id)).toEqual([903])
+  expect(calls[1].argv).toEqual(['/x/tail-fleet-posts', '--json', '--since', new Date(NOW - RECENT_MS).toISOString()])
+  // A host that could not be read (exit 3), a timeout, and output cut at the bound are all "could not be read".
+  expect(await topicPostsReader({ run: run(3) })(GROUP, 41)).toBeUndefined()
+  expect(await topicPostsReader({ run: run(124) })(GROUP, 41)).toBeUndefined()
+  expect(await topicPostsReader({ run: run(0, true) })(GROUP, 41)).toBeUndefined()
 })
 
 // --- end to end: the real server.ts against a stub Bot API ----------------------------
 
 const TOKEN = '123456:TEST-ONLY-fixture-token-never-live'
 const BOT = `MK_${ME}Bot`
-const ROSTER = ['Vera', 'Werner', 'Maya', 'Taiichi', 'Grady', 'Brody', 'Page']
 const cleanups: Array<() => void> = []
 afterAll(() => { for (const c of cleanups) c() })
 
@@ -302,4 +463,47 @@ test('end to end, unheard: a reply into a topic this bot is absent from carries 
   // Nothing was added to any post.
   expect(stub.of('sendMessage').map(c => c.body.text)).toEqual(['Done.', 'Done.', 'Done.'])
   bridge.kill()
+})
+
+test("end to end, owner: a reply into another agent's topic names the owner until Monty or the owner asks this agent in, and a two-line pointer is left alone", async () => {
+  const stub = startStub()
+  const now = Date.now()
+  const at = (ms: number) => new Date(now - ms).toISOString()
+  const bridge = await startBridge(stub, { groups: groupsOpenIn('40', '41'), owners: { '40': ME, '41': 'Maya' } })
+  const setPosts = (posts: object[]) => writeFileSync(join(bridge.home, 'posts.jsonl'), posts.map(p => JSON.stringify(p)).join('\n') + '\n')
+  const notes = async (args: Record<string, unknown>) => (await bridge.reply(args)).split('\n').slice(1)
+
+  expect(await notes({ message_thread_id: 41 })).toEqual([ownerNote('Maya')])
+  // The topic's last day was asked of the post logs' one reader, for that topic.
+  expect(readFileSync(join(bridge.home, 'tail.calls'), 'utf8')).toMatch(/--json --since \S+ --thread 41\n/)
+  // His own topic, and a two-line pointer to another topic.
+  expect(await notes({ message_thread_id: 40 })).toEqual([])
+  expect(await notes({ message_thread_id: 41, text: 'Taking this to my topic: https://t.me/c/4286764447/40/5001' })).toEqual([])
+  // Monty names him there.
+  setPosts([{ ts: at(60_000), dir: 'in', chat_id: GROUP, thread_id: 41, message_id: 900, reply_to: null, from_user: 'monty', from_id: MONTY, from_is_bot: false, text: 'Grady what do you think?', delivered: true, bot: 'MK_MayaBot' }])
+  expect(await notes({ message_thread_id: 41 })).toEqual([])
+  // His next post there is to Maya: the invitation is over. Then Maya tags him.
+  const toMaya = { ts: at(30_000), dir: 'in', chat_id: GROUP, thread_id: 41, message_id: 901, reply_to: null, from_user: 'monty', from_id: MONTY, from_is_bot: false, text: 'thanks Maya', delivered: true, bot: 'MK_MayaBot' }
+  setPosts([toMaya])
+  expect(await notes({ message_thread_id: 41 })).toEqual([ownerNote('Maya')])
+  setPosts([toMaya, { ts: at(10_000), dir: 'out', chat_id: GROUP, thread_id: 41, message_id: 902, reply_to: null, text: '@MK_GradyBot is the bridge dropping these?', edit: false, keyboard: [], bot: 'MK_MayaBot' }])
+  expect(await notes({ message_thread_id: 41 })).toEqual([])
+  // Nothing was added to any post.
+  expect(stub.of('sendMessage').every(c => !String(c.body.text).includes("Maya's topic"))).toBe(true)
+  bridge.kill()
+})
+
+test('end to end, owner: an owners record that cannot be read, and a post reader that hangs, leave a reply sent and its result plain', async () => {
+  const stub = startStub()
+  const unreadable = await startBridge(stub, { groups: groupsOpenIn('40', '41'), ownersText: 'not json' })
+  expect(await unreadable.reply({ message_thread_id: 41 })).toMatch(/^sent \(id: \d+\)$/)
+  expect(unreadable.stderr()).toContain('no note on whose topic a reply went to: the topic owners record could not be read')
+  unreadable.kill()
+  // The reader of the post logs never answers: the reply's result comes back plain within the bound.
+  const hung = await startBridge(stub, { groups: groupsOpenIn('40', '41'), owners: { '41': 'Maya' }, tailScript: 'sleep 30' })
+  const started = Date.now()
+  const text = await hung.reply({ message_thread_id: 41 })
+  expect(Date.now() - started).toBeLessThan(NOTES_TIMEOUT_MS + 3000)
+  expect(text.split('\n')[0]).toMatch(/^sent \(id: \d+\)$/)
+  hung.kill()
 })
