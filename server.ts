@@ -856,7 +856,7 @@ const noteDeps: NoteDeps = {
   // The owners record by the responder's own bounded reader, and the topic's
   // last day by the post logs' one reader (peer-posts.ts), bounded alike.
   readOwners: ownersReader({ run: spawnOutput, ...ownersPath() }),
-  roster: () => readRoster(),
+  roster: readRoster,
   posts: topicPostsReader({ run: spawnOutput }),
   ownMessage: (chat_id, message_id) => ownSent.has(chat_id, message_id),
 }
