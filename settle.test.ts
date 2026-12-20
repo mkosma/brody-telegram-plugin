@@ -68,6 +68,7 @@ type RigOpts = {
   unparsed?: number
   damaged?: Array<{ chat_id: string; message_id: number }>
   save?: (s: SettleState) => void
+  lists?: Array<{ chat_id: string; message_id: number }>
 }
 
 type Rig = {
@@ -99,6 +100,7 @@ function rig(o: RigOpts = {}): Rig {
       return { message_id, text, entities: (other.entities as Ent[]) ?? [], ...(other.link_preview_options ? { link_preview_options: other.link_preview_options } : {}) }
     }),
     zone: async () => 'America/Chicago',
+    lists: () => o.lists ?? [],
     store: {
       load: () => state.value,
       save: s => { if (o.save) o.save(s); state.value = s },
@@ -590,6 +592,28 @@ test('a wait opened after its pointing post was sent still strikes the post, whi
   const r = rig({ waits: [closed('W1', 'kept', { given_at: '2026-12-12T21:00:00Z' })], lines: [askingPost(), point] })
   await sweepSettled(r.deps)
   expect(r.edits.find(e => e.message_id === 9800)?.text).toBe(`Pending ${ASK_LINK}${SUFFIX}`)
+})
+
+// --- the day's list is not an ask ------------------------------------------------------
+
+test('the day\'s list named by a wait\'s yes_link takes no stamp: one of its lines settled, not the list', async () => {
+  const list = out(9800, { rendered: 'Saturday, deadlines first:\n\n1. Cancel three subscriptions.\n2. AEB: the new deck.' })
+  const w = closed('W1', 'kept', { link: 'https://mail.google.com/mail/#all/1a28', yes_link: 'https://t.me/c/4286764447/9647/9800' })
+  const r = rig({ waits: [w], lines: [list], lists: [{ chat_id: CHAT, message_id: 9800 }] })
+  expect((await sweepSettled(r.deps)).status).toBe('done')
+  expect(r.edits).toHaveLength(0)
+  expect(r.logged[0].left).toEqual([{ message_id: 9800, role: 'ask', why: "the day's list: only a line of it settled" }])
+  // The same post, not pinned as the list, is an ask like any other.
+  const plain = rig({ waits: [w], lines: [list] })
+  await sweepSettled(plain.deps)
+  expect(plain.edits[0].text.startsWith('✓ Answered 5:05p\n')).toBe(true)
+})
+
+test('the day\'s list is edited all day, so a line linking to an ask sent after the list is struck, and no other line', async () => {
+  const list = out(9700, { rendered: `Saturday:\n1. Cancel ${OTHER_LINK}\n2. Deck ${ASK_LINK}` })
+  const r = rig({ waits: [closed('W1', 'kept')], lines: [list], lists: [{ chat_id: CHAT, message_id: 9700 }] })
+  await sweepSettled(r.deps)
+  expect(r.edits.map(e => e.text)).toEqual([`Saturday:\n1. Cancel ${OTHER_LINK}\n2. Deck ${ASK_LINK}${SUFFIX}`])
 })
 
 // --- a not-now is closed, not open ----------------------------------------------------

@@ -33,6 +33,11 @@
  *     with a copy button is left alone and counted, since its keyboard could not be
  *     given back. The asking post may be another bot's: only the marking needs this
  *     bot to hold it;
+ *   - the day's list (pin.ts, kind 'list') is never an asking post, even when a wait
+ *     names it: one of its lines settled, not the list. On 2026-12-19 a closed wait
+ *     whose yes_link was the list stamped all nine lines "Answered". It is a pointing
+ *     post, and the one that may be older than the ask it links to, since its owner
+ *     edits it all day;
  *   - a deferred wait is closed: huddle opens a new one for the same link, and
  *     that one is the open wait;
  *   - nothing else about a post changes. The edit is built from the post log's
@@ -107,6 +112,8 @@ export type SettleDeps = {
   edit: (chat_id: string, message_id: number, text: string, other: Record<string, unknown>) => Promise<unknown>
   /** The zone Monty is in, from resolve-monty-tz. Never throws. */
   zone: () => Promise<string>
+  /** The day's lists this bot has pinned (pin.ts): marked line by line, never stamped whole. */
+  lists: () => Array<{ chat_id: string; message_id: number }>
   store: SettleStore
   /** The post log, to record each edit the way the bridge records its other edits. */
   tee?: Tee
@@ -466,6 +473,8 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
     const post = index.get(`${p.chat_id}/${p.message_id}`)
     if (post) askPosts.set(`${post.chat_id}/${post.message_id}`, post)
   }
+  const lists = new Set(deps.lists().map(l => messageKey(l.chat_id, l.message_id)))
+  const isList = (post: Post) => lists.has(messageKey(post.chat_id, post.message_id))
   const edited: Array<Record<string, unknown>> = []
   const left: Array<Record<string, unknown>> = []
   const already: Array<Record<string, unknown>> = []
@@ -477,6 +486,7 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   // 1. The asking post: marked at the top, untapped buttons removed.
   const asks: Post[] = []
   for (const post of askPosts.values()) {
+    if (isList(post)) { left.push({ message_id: post.message_id, role: 'ask', why: "the day's list: only a line of it settled" }); continue }
     if (namedByOpenWait(waits, row.id, post.chat_id, post.message_id)) {
       left.push({ message_id: post.message_id, role: 'ask', why: 'another open wait names this post' })
       continue
@@ -497,10 +507,10 @@ async function settleRow(c: RowCtx): Promise<'done' | 'retry'> {
   // A pointing post is in the chat of an ask and sent after it: its message id is the higher. The asking
   // post may be another bot's, so this runs whether or not this bot holds the ask.
   const askChats = new Set(askUrls.map(u => parseLink(u)!.chat_id))
-  const sentAfterAsk = (post: Post, u: string) => post.message_id > parseLink(u)!.message_id
+  const sentAfterAsk = (post: Post, u: string) => isList(post) || post.message_id > parseLink(u)!.message_id
   const points: Array<{ post: Post; rendered: string; ents: Ent[]; ranges: Array<{ start: number; end: number }> }> = []
   for (const post of index.values()) {
-    if (!askChats.has(post.chat_id) || askPosts.has(messageKey(post.chat_id, post.message_id))) continue
+    if (!askChats.has(post.chat_id) || (askPosts.has(messageKey(post.chat_id, post.message_id)) && !isList(post))) continue
     const rendered = post.latest.rendered
     if (typeof rendered !== 'string') {
       // Without Telegram's text the post's links cannot be seen: counted, and left alone.

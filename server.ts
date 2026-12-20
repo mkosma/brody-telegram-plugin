@@ -597,6 +597,7 @@ const settleDeps: SettleDeps = {
   readPostLines: bot => readPostLogLines(TEE_DIR, bot),
   edit: (chat_id, message_id, text, other) => bot.api.editMessageText(chat_id, message_id, text, other as never),
   zone: () => resolveZone(spawnOutput),
+  lists: () => filePinStore(join(STATE_DIR, 'pins.json')).load().filter(p => p.kind === 'list'),
   store: fileSettleStore(join(STATE_DIR, 'settled.json')),
   tee,
   log: appendSettleLog(),
