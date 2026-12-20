@@ -129,6 +129,26 @@ export class TopicTitles {
     }
   }
 
+  /**
+   * The topics a chat has a name for, read now: every bot's file on disk, with
+   * this bridge's own sightings merged in, the newer name winning.
+   */
+  threads(chat_id: string | number): Array<{ thread_id: number; name: string }> {
+    const fresh = readTitles(this.opts.dir)
+    for (const [k, v] of this.all) {
+      const o = fresh.get(k)
+      if (!o || v.at > o.at) fresh.set(k, v)
+    }
+    const prefix = `${chat_id}:`
+    const out: Array<{ thread_id: number; name: string }> = []
+    for (const [k, v] of fresh) {
+      if (!k.startsWith(prefix)) continue
+      const thread_id = Number(k.slice(prefix.length))
+      if (Number.isInteger(thread_id)) out.push({ thread_id, name: v.name })
+    }
+    return out
+  }
+
   /** Learn from one inbound message, if it names its topic. */
   see(chat_id: string | number, msg: TopicMessage | undefined): void {
     const t = topicTitleFrom(msg)
