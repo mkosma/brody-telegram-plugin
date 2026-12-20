@@ -35,6 +35,9 @@ the server re-reads outbound.ts when it changes, in outbound-loader.ts.
 Extended for BRIEF-an-answer-while-we-are-at-the-limit-and-voice-as-words-
 2026-12-14, part 1 (ids LM*): the bridge answers for an agent refused by the
 usage limit, in limit-answer.ts.
+Extended for part 2 of the same brief (ids VW*): Monty's voice message
+arrives as words, in voice-words.ts. The real and end-to-end cases need
+`say`, ffmpeg, whisper-cli and the model (`./fetch-whisper-model`).
 Extended for BRIEF-bridge-mention-delivers-and-huddle-answer-scope-2026-11-28
 (ids MA* and B*): a mention delivers one message and invites nobody, his name
 for a bot is a mention, and `huddle answer` runs only on what can answer a
@@ -2139,6 +2142,78 @@ REVERTS = [
      '      if (st.mtimeMs < since) continue\n',
      '',
      "limit: the transcripts read are this session's own, written since the delivery, and only their tails"),
+    ('VW1', 'never -nt', 'voice-words.ts',
+     "'-np', '-l', 'en', '--prompt', NAMES_PROMPT]",
+     "'-np', '-nt', '-l', 'en', '--prompt', NAMES_PROMPT]",
+     'voice: his words come back, and whisper is asked for the times, never -nt'),
+    ('VW2', 'the names', 'voice-words.ts',
+     ", '--prompt', NAMES_PROMPT]",
+     ']',
+     'voice: his words come back, and whisper is asked for the times, never -nt'),
+    ('VW3', 'the bound grows', 'voice-words.ts',
+     'whisperTimeoutMs(statSync(wav).size), 1 << 18)',
+     '60_000, 1 << 18)',
+     'voice: the bound on whisper grows with the length of the recording'),
+    ('VW4', 'marked transcript', 'voice-words.ts',
+     '`(voice message, transcribed) ${heard.words}`',
+     'heard.words',
+     'voice: the event carries the words, marked as a transcript; a failure delivers what was delivered before, plus the reason'),
+    ('VW5', 'the reason', 'voice-words.ts',
+     '`(voice message) not transcribed: ${heard.why}`',
+     "'(voice message)'",
+     'voice: the event carries the words, marked as a transcript; a failure delivers what was delivered before, plus the reason'),
+    ('VW6', 'too long', 'voice-words.ts',
+     "    if (r.rc === 124) return fail('it took too long')\n",
+     '',
+     'voice: every failure is a reason in a few words, and never a rejection'),
+    ('VW7', 'empty', 'voice-words.ts',
+     "    if (onlyNotes(words)) return fail('no words were heard')\n",
+     '',
+     'voice: every failure is a reason in a few words, and never a rejection'),
+    ('VW8', 'never rejects', 'voice-words.ts',
+     "    return fail('the transcriber failed', e)",
+     '    throw e',
+     'voice: every failure is a reason in a few words, and never a rejection'),
+    ('VW9', 'download fails', 'voice-words.ts',
+     "      return fail('the download failed', e)",
+     '      throw e',
+     'voice: every failure is a reason in a few words, and never a rejection'),
+    ('VW10', 'names as typed', 'voice-words.ts',
+     'namesAsTyped(wordsFromWhisper(r.stdout))',
+     'wordsFromWhisper(r.stdout)',
+     "voice: an agent's name heard in lower case gets its capital back, and an ordinary word does not"),
+    ('VW11', 'the model', 'voice-words.ts',
+     "export const MODEL_NAME = 'ggml-base.en.bin'",
+     "export const MODEL_NAME = 'ggml-small.bin'",
+     'voice: the model is the one roon-bridge uses, outside the repository, and the fetch script checks its published hash'),
+    ('VW12', 'the hash', 'voice-words.ts',
+     "export const MODEL_SHA256 = 'a03779c8",
+     "export const MODEL_SHA256 = 'b03779c8",
+     'voice: the model is the one roon-bridge uses, outside the repository, and the fetch script checks its published hash'),
+    ('VW13', 'says = types', 'server.ts',
+     '  if (caption !== undefined) ctx.message.caption = caption\n',
+     '',
+     'voice, end to end: 2954 msg 10634 again. In a topic Vera hears only when mentioned, his voice message saying her name reaches her as words'),
+    ('VW14', 'the words go on', 'server.ts',
+     '  await handleInbound(ctx, heard ? voiceText(typed, heard) : plain, undefined, {',
+     '  await handleInbound(ctx, plain, undefined, {',
+     'voice, end to end: 2954 msg 10634 again. In a topic Vera hears only when mentioned, his voice message saying her name reaches her as words'),
+    ('VW15', 'the file id', 'server.ts',
+     '    file_id: voice.file_id,',
+     "    file_id: '',",
+     'voice, end to end: 2954 msg 10634 again. In a topic Vera hears only when mentioned, his voice message saying her name reaches her as words'),
+    ('VW16', 'not awaited', 'server.ts',
+     '  void voiceInbound(ctx).catch(',
+     '  return voiceInbound(ctx).catch(',
+     'voice: the bridge transcribes his voice before the gate, never waits on it, and still hands on a message it could not hear'),
+    ('VW17', 'his voice only', 'server.ts',
+     'fromMonty(loadAccess().allowFrom, ctx.from) ? await voiceWords(voiceDeps, voice) : undefined',
+     'await voiceWords(voiceDeps, voice)',
+     'voice, end to end: with no model the voice message still reaches the agent, as before, with the reason; and a voice message that is not his is left as it was'),
+    ('VW18', 'always an event', 'server.ts',
+     '  const heard = fromMonty(',
+     "  if (!existsSync(process.env.WHISPER_MODEL ?? '')) return\n  const heard = fromMonty(",
+     'voice, end to end: with no model the voice message still reaches the agent, as before, with the reason; and a voice message that is not his is left as it was'),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)
@@ -2146,7 +2221,7 @@ FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)
 
 def copy_tree(dst):
     for name in os.listdir(HERE):
-        if name.endswith(".ts") or name in ("package.json", "bun.lock"):
+        if name.endswith(".ts") or name in ("package.json", "bun.lock", "fetch-whisper-model"):
             shutil.copy2(os.path.join(HERE, name), os.path.join(dst, name))
     os.symlink(os.path.join(HERE, "node_modules"), os.path.join(dst, "node_modules"))
 

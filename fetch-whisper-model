@@ -1,0 +1,3 @@
+#!/bin/sh
+# fetch-whisper-model: put whisper.cpp's base.en model where the bridge reads it (voice-words.ts), ~/.local/share/whisper/, and check its published SHA-256.
+set -e; d="$HOME/.local/share/whisper"; f="$d/ggml-base.en.bin"; mkdir -p "$d" && curl -fL --retry 3 -o "$f.part" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin && echo "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002  $f.part" | shasum -a 256 -c - && mv "$f.part" "$f" && echo "installed $f"

@@ -41,7 +41,7 @@ import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput
 import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
 import { repliesToTopicRoot, type GroupPolicy } from './group-gate.ts'
-import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
+import { addressedBy, everyoneTagged, fromMonty, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
 import { relayTags, RelayLimiter, spawnRunner, readRoster, type RelayRequest } from './tag-relay.ts'
 import {
   parseAlertTap, serveAlertTap, markAcknowledged, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog, linkEntities,
@@ -67,6 +67,7 @@ import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
 import { createBreakdownKick, kickingTee, startWatchRun, watchOpenIn, WATCH_AGENT, WATCH_BIN, WATCH_FILE } from './breakdown-kick.ts'
+import { voiceWords, voiceText, voiceCaption, type VoiceDeps } from './voice-words.ts'
 import { answerAtLimit, readTails, transcriptDir, LimitAnswers, TopicOuts, type LimitDeps } from './limit-answer.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
@@ -1603,14 +1604,42 @@ bot.on('message:document', async ctx => {
   })
 })
 
-bot.on('message:voice', async ctx => {
+// A voice message arrives as words (voice-words.ts). Monty's is transcribed
+// on this machine before the gate runs, and his words are put where a caption
+// is, so a name he says is read as a name he types. Whatever fails, the
+// message goes on as before, with the reason.
+const voiceDeps: VoiceDeps = {
+  download: async (file_id, dest) => {
+    const file = await bot.api.getFile(file_id)
+    if (!file.file_path) throw new Error('Telegram gave no file path')
+    // TELEGRAM_API_ROOT is for tests only, as for the bot above.
+    const res = await fetch(`${process.env.TELEGRAM_API_ROOT ?? 'https://api.telegram.org'}/file/bot${TOKEN}/${file.file_path}`)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    writeFileSync(dest, Buffer.from(await res.arrayBuffer()))
+  },
+  run: spawnOutput,
+}
+
+async function voiceInbound(ctx: Context & { message: NonNullable<Context['message']> & { voice: { file_id: string; file_size?: number; mime_type?: string } } }): Promise<void> {
   const voice = ctx.message.voice
-  const text = inboundText(ctx.message)!
-  await handleInbound(ctx, text, undefined, {
+  const typed = ctx.message.caption
+  // What it was always delivered as, read before the words are put on the message.
+  const plain = inboundText(ctx.message)!
+  const heard = fromMonty(loadAccess().allowFrom, ctx.from) ? await voiceWords(voiceDeps, voice) : undefined
+  const caption = voiceCaption(typed, heard)
+  if (caption !== undefined) ctx.message.caption = caption
+  await handleInbound(ctx, heard ? voiceText(typed, heard) : plain, undefined, {
     kind: 'voice',
     file_id: voice.file_id,
     size: voice.file_size,
     mime: voice.mime_type,
+  })
+}
+
+bot.on('message:voice', ctx => {
+  // Not awaited: whisper may take its whole bound, and updates are handled in turn.
+  void voiceInbound(ctx).catch(err => {
+    process.stderr.write(`telegram channel: voice message handler error (polling continues): ${err}\n`)
   })
 })
 
