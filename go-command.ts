@@ -16,21 +16,26 @@
  * first, at most GO_MAX. Best: a title equal to the typed words; then a title
  * whose first word starts with the first typed word; then the shorter title;
  * then the topic Monty posted in most recently; then the name.
- * No match: "No topic matches", then near spellings under "Did you mean" (at
- * most GO_NEAR_MAX, never linked as matches), then the whole list.
+ * No match, but a near spelling: "No topic matches", then the near ones under
+ * "Did you mean" (at most GO_NEAR_MAX). Nothing at all: "No topic matches",
+ * then the whole list.
  *
  * Bare `/go`: every topic the bridges know, one per line, each linked. Order:
  * the topic where Monty posted most recently first, read from the post log;
- * topics he never posted in follow, by name.
+ * topics he never posted in follow, by name, emoji ignored.
  *
  * TITLES come from topic-titles.ts, every bot's file read at the moment of the
  * command. The reply says how many topics this bridge knows in the group. A
  * topic nobody has posted in since its title was learned may be missing or
  * carry an old name. The Bot API has no call that lists a supergroup's topics
- * (checked against the Bot API page and its changelog through 10.5), so this
- * is the only source. Closed and deleted topics are not known: the bridge does
- * not subscribe to forum_topic_closed or forum_topic_reopened, and Telegram
- * sends bots no update for a deleted topic. Nothing is left out for them.
+ * (https://core.telegram.org/bots/api, read 2026-12-20 at Bot API 10.5: the
+ * topic methods create, edit, close, reopen, delete and unpin, and neither
+ * getChat nor any other call returns the topics), so this is the only source.
+ *
+ * CLOSED AND DELETED topics are not known, and none is left out. A closed
+ * topic still opens from its link. Telegram sends bots no update when a topic
+ * is deleted, and the post log holds no line for a close, a delete or a
+ * refused send, so nothing on disk says a topic is gone.
  *
  * LINKS. Each title is a text_link entity over the raw title, with no parse
  * mode, so brackets, asterisks, underscores, and emoji in a title need no
@@ -96,11 +101,9 @@ export function planGo(deps: GoPlanDeps, msg: GoMessage): GoPlan {
   return { kind: 'run', chat_id: msg.chat_id, thread_id: msg.message_thread_id, message_id: msg.message_id, words: cmd.words, typed: cmd.typed }
 }
 
-const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}\u{20E3}]/gu
-
-/** The searchable words of a text: emoji dropped, lowercased, split on anything that is not a letter or digit. */
+/** The searchable words of a text: lowercased, split on anything that is not a letter or digit, so an emoji is never a word or part of one. */
 export function goWords(s: string): string[] {
-  return s.replace(EMOJI, ' ').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 0)
+  return s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w.length > 0)
 }
 
 /** Levenshtein distance, for near spellings only. */
@@ -150,33 +153,39 @@ export function lastMontyPosts(dir: string, allowFrom: string[], chat_id: string
   return out
 }
 
+/** By name as it is read, emoji ignored, so an emoji title sorts where its words do. */
+function byName(a: GoTopic, b: GoTopic): number {
+  return goWords(a.name).join(' ').localeCompare(goWords(b.name).join(' ')) || a.name.localeCompare(b.name)
+}
+
 export type GoResult = { kind: 'matches' | 'none' | 'list' | 'empty'; matches: number; near: number; known: number; chunks: number; sent: boolean }
 
 /**
  * The matching topics, best first (at most GO_MAX), and the near spellings
  * (at most GO_NEAR_MAX, never a match). `recency` is the latest post per thread.
  */
-export function findGo(query: string[], topics: GoTopic[], recency: Map<number, number>): { matches: GoTopic[]; near: GoTopic[] } {
-  if (query.length === 0) return { matches: [], near: [] }
+export function findGo(query: string[], topics: GoTopic[], recency: Map<number, number>): { matches: GoTopic[]; near: GoTopic[]; total: number } {
+  if (query.length === 0) return { matches: [], near: [], total: 0 }
   const titled = topics.map(t => ({ ...t, words: goWords(t.name) }))
   const best = (xs: typeof titled) => [...xs].sort((a, b) => {
     const exact = (x: typeof a) => (x.words.join(' ') === query.join(' ') ? 0 : 1)
     const first = (x: typeof a) => (x.words[0]?.startsWith(query[0]) ? 0 : 1)
     return exact(a) - exact(b) || first(a) - first(b) || a.words.length - b.words.length
       || (recency.get(b.thread_id) ?? -Infinity) - (recency.get(a.thread_id) ?? -Infinity)
-      || a.name.localeCompare(b.name)
+      || byName(a, b)
   })
   const strip = ({ thread_id, name }: GoTopic) => ({ thread_id, name })
-  const matches = best(titled.filter(t => isMatch(query, t.words))).slice(0, GO_MAX).map(strip)
+  const every = best(titled.filter(t => isMatch(query, t.words)))
+  const matches = every.slice(0, GO_MAX).map(strip)
   const near = best(titled.filter(t => !isMatch(query, t.words) && isNear(query, t.words))).slice(0, GO_NEAR_MAX).map(strip)
-  return { matches, near }
+  return { matches, near, total: every.length }
 }
 
 /** Every topic: the one Monty posted in most recently first, the rest by name. */
 export function listGo(topics: GoTopic[], recency: Map<number, number>): GoTopic[] {
   return [...topics].sort((a, b) =>
     (recency.get(b.thread_id) ?? -Infinity) - (recency.get(a.thread_id) ?? -Infinity)
-    || a.name.localeCompare(b.name))
+    || byName(a, b))
 }
 
 export type Piece = { text: string; entities: Array<{ type: 'text_link'; offset: number; length: number; url: string }> }
@@ -269,12 +278,15 @@ export async function runGo(deps: GoDeps, plan: Extract<GoPlan, { kind: 'run' }>
     near = found.near.length
     if (matches > 0) {
       kind = 'matches'
-      chunks = renderGo(`${plural(matches, 'topic matches', 'topics match')} "${echo(plan.typed)}":`, found.matches.map(toLine), foot)
+      const head = found.total > matches
+        ? `${found.total} topics match "${echo(plan.typed)}", the best ${matches}:`
+        : `${plural(matches, 'topic matches', 'topics match')} "${echo(plan.typed)}":`
+      chunks = renderGo(head, found.matches.map(toLine), foot)
     } else {
       kind = 'none'
       const lines: GoLine[] = []
       if (found.near.length > 0) lines.push({ title: 'Did you mean:' }, ...found.near.map(toLine))
-      if (whole.length > 0) lines.push({ title: 'Every topic:' }, ...whole)
+      else if (whole.length > 0) lines.push({ title: 'Every topic:' }, ...whole)
       chunks = renderGo(`No topic matches "${echo(plan.typed)}".`, lines, foot)
     }
   }

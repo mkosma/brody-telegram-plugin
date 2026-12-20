@@ -1,9 +1,12 @@
 // /go <words> and bare /go (go-command.ts): Grady's BRIEF-go-finds-a-topic-2026-12-14.
 // Titles are invented. Nothing here posts to Telegram or reads the real post log:
 // the send, the title store and the post log are stubbed or temp directories.
+// The end-to-end cases at the foot run the real server.ts as a subprocess
+// against a stub Telegram on 127.0.0.1, with a fixture token, a fake ffmpeg and
+// a fake whisper-cli that "hears" whatever the case says he said.
 
-import { test, expect } from 'bun:test'
-import { mkdtempSync, writeFileSync } from 'fs'
+import { test, expect, afterAll, setDefaultTimeout } from 'bun:test'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
@@ -89,7 +92,7 @@ test('go: at most GO_MAX matches are linked, the rest are counted out', async ()
   const r = rig({ topics: many })
   await r.send('/go team')
   expect(linksOf(r.sent).length).toBe(GO_MAX)
-  expect(r.sent[0].text).toContain(`${GO_MAX} topics match`)
+  expect(r.sent[0].text).toContain(`12 topics match "team", the best ${GO_MAX}:`)
 })
 
 test('go: a match is every typed word at the start of a word, any case, emoji ignored', async () => {
@@ -102,23 +105,27 @@ test('go: a match is every typed word at the start of a word, any case, emoji ig
   const f = rig()
   await f.send('/go 🚀 plans')
   expect(linksOf(f.sent).map(l => l.text)).toEqual(['🚀 Rocket Plans'])
-  // A word the query only sits inside of is not a match: "ampa" is inside "Alpha", not at its start.
+  // An emoji set against a word, with no space, is still no part of it.
+  const h = rig({ topics: [{ thread_id: 1, name: '🚀Rocket🛰️Plans' }] })
+  await h.send('/go plans')
+  expect(linksOf(h.sent).map(l => l.text)).toEqual(['🚀Rocket🛰️Plans'])
+  // A word the query only sits inside of is not a match: "unch" is inside "Launch", not at its start.
   const g = rig()
-  await g.send('/go ampa')
+  await g.send('/go unch')
   expect(g.sent[0].text).toContain('No topic matches')
 })
 
-test('go: no match says so, and links the whole list; near spellings are labeled "Did you mean" and not matches', async () => {
+test('go: a near spelling is labeled "Did you mean", is not a match, and comes without the whole list', async () => {
   const r = rig()
   await r.send('/go lanch')
   const text = r.sent.map(s => s.text).join('\n')
   expect(text).toContain('No topic matches "lanch".')
   expect(text).toContain('Did you mean:')
-  const did = text.slice(text.indexOf('Did you mean:'), text.indexOf('Every topic:'))
-  expect(did).toContain('Launch')
-  expect(text).not.toContain('topic matches')
-  // The whole list follows, every topic linked.
-  expect(linksOf(r.sent).length).toBeGreaterThan(TOPICS.length)
+  expect(text).not.toMatch(/\d+ topics? match/)
+  expect(text).not.toContain('Every topic:')
+  // At most GO_NEAR_MAX. "Launchpad" is not near: "lanch" is two edits from its start.
+  expect(linksOf(r.sent).map(l => l.text)).toEqual(['Alpha Launch', 'Launch Retro', 'Launch Review'])
+  expect(text.indexOf('Did you mean:')).toBeLessThan(text.indexOf('Alpha Launch'))
 })
 
 test('go: a nothing-at-all query says so and links the whole list', async () => {
@@ -126,7 +133,9 @@ test('go: a nothing-at-all query says so and links the whole list', async () => 
   await r.send('/go zzqqxx')
   expect(r.sent[0].text).toContain('No topic matches "zzqqxx".')
   expect(r.sent[0].text).not.toContain('Did you mean')
-  expect(linksOf(r.sent).map(l => l.text)).toEqual(TOPICS.map(t => t.name))
+  expect(r.sent[0].text).toContain('Every topic:')
+  // By name, emoji ignored: the rocket sorts under R.
+  expect(linksOf(r.sent).map(l => l.text)).toEqual(['Alpha Launch', 'Alpine Hikes', 'Beta Notes', 'Gamma', 'Launch Day Checklist', 'Launch Retro', 'Launch Review', 'Launch Sync', 'Launchpad', 'Ops [prod] *urgent* _x_', '🚀 Rocket Plans'])
 })
 
 test('go: an emoji title links with its emoji, and the link text is the title as written', async () => {
@@ -293,4 +302,251 @@ test('go: the menu keeps a group list that is already set', async () => {
     setMyCommands: async c => { set = c },
   })
   expect(set).toEqual([{ command: 'who', description: 'w' }, GO_COMMAND])
+})
+
+// --- End to end: the real bridge, a stub Telegram, a fake transcriber ---------------------
+
+setDefaultTimeout(60_000)
+const cleanups: Array<() => void> = []
+afterAll(() => { for (const c of cleanups) c() })
+
+const TOKEN = '123456:TEST-ONLY-fixture-token-never-live'
+const NAMES: Record<number, string> = { 101: 'Gamma Rays', 102: 'Beta Notes' }
+
+async function until<T>(probe: () => T | undefined | false, ms = 30_000): Promise<T> {
+  const end = Date.now() + ms
+  for (;;) {
+    const v = probe()
+    if (v) return v
+    if (Date.now() > end) throw new Error(`condition not met within ${ms}ms`)
+    await Bun.sleep(25)
+  }
+}
+
+/** A Telegram that hands out the updates it is given and keeps every call made to it. */
+function startStub(bot: string) {
+  const updates: unknown[] = []
+  const calls: Array<{ method: string; body: Record<string, any> }> = []
+  let next = 1
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path.startsWith(`/file/bot${TOKEN}/`)) return new Response('not audio: the fake ffmpeg does not read it')
+      const m = /^\/bot([^/]+)\/(\w+)$/.exec(path)
+      const reply = (result: unknown) => new Response(JSON.stringify({ ok: true, result }), { headers: { 'content-type': 'application/json' } })
+      if (!m || m[1] !== TOKEN) return new Response('{"ok":false,"error_code":404,"description":"Not Found"}', { status: 404 })
+      const body = await req.json().catch(() => ({})) as Record<string, any>
+      if (m[2] !== 'getUpdates') calls.push({ method: m[2], body })
+      switch (m[2]) {
+        case 'getMe':
+          return reply({ id: 42, is_bot: true, first_name: 'Testy', username: bot, can_join_groups: true, can_read_all_group_messages: true, supports_inline_queries: false })
+        case 'getUpdates': {
+          const batch = updates.splice(0)
+          if (batch.length === 0) await Bun.sleep(100)
+          return reply(batch)
+        }
+        case 'getFile':
+          return reply({ file_id: 'VOICEFILE', file_unique_id: 'u1', file_path: 'voice/file_1.oga' })
+        case 'getMyCommands':
+          // Nothing set for groups; the default list holds one command.
+          return reply(body.scope ? [] : [{ command: 'help', description: 'What this bot can do' }])
+        case 'sendMessage':
+          return reply({ message_id: 9000 + calls.length, date: 1, chat: { id: Number(GROUP), type: 'supergroup' }, text: body.text, entities: body.entities })
+      }
+      return reply(true)
+    },
+  })
+  cleanups.push(() => server.stop(true))
+  const message = (message_id: number, thread: number, body: Record<string, unknown>) => {
+    updates.push({
+      update_id: next++,
+      message: {
+        message_id, date: Math.floor(Date.now() / 1000), message_thread_id: thread, is_topic_message: true,
+        chat: { id: Number(GROUP), type: 'supergroup', title: 'FLEET', is_forum: true }, from: { id: MONTY, is_bot: false, first_name: 'Monty' },
+        reply_to_message: { message_id: thread, date: 1, chat: { id: Number(GROUP), type: 'supergroup' }, forum_topic_created: { name: NAMES[thread], icon_color: 1 } },
+        ...body,
+      },
+    })
+  }
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    calls,
+    sends: () => calls.filter(c => c.method === 'sendMessage'),
+    voice: (message_id: number, thread: number) => message(message_id, thread, { voice: { file_id: 'VOICEFILE', file_unique_id: 'u1', duration: 3, mime_type: 'audio/ogg', file_size: 7714 } }),
+    text: (message_id: number, thread: number, text: string) => message(message_id, thread, { text }),
+  }
+}
+
+/** One agent's bridge, open in topics 101 and 102. `heard` is what the fake whisper-cli prints. */
+function startBridge(agent: string, apiRoot: string, tee: string, heard: string) {
+  const home = mkdtempSync(join(tmpdir(), 'go-e2e-'))
+  const state = join(home, `telegram-${agent.toLowerCase()}`)
+  mkdirSync(state)
+  mkdirSync(join(home, 'bin'))
+  writeFileSync(join(state, 'access.json'), JSON.stringify({
+    dmPolicy: 'allowlist', allowFrom: [String(MONTY)], pending: {},
+    groups: { [GROUP]: { requireMention: false, allowFrom: [], threads: { '101': { requireMention: false }, '102': { requireMention: false } } } },
+  }))
+  const checkout = join(home, 'agents-checkout')
+  mkdirSync(join(checkout, '.git'), { recursive: true })
+  writeFileSync(join(checkout, 'owners.json'), JSON.stringify({ chat_id: GROUP, topics: {} }))
+  writeFileSync(join(home, 'model.bin'), 'a fake model')
+  for (const [name, body] of [
+    ['monty-reactions', 'cat > /dev/null'], ['fleet-andon', 'echo \'{"found":false}\''], ['dispatch', 'cat > /dev/null'], ['tail-fleet-posts', 'exit 0'],
+    ['resolve-monty-tz', 'echo America/Chicago'], ['promise-store', 'exit 0'],
+    // The fake ffmpeg writes the file named last; the fake whisper-cli prints one timed line.
+    ['ffmpeg', 'for last; do :; done\nprintf wav > "$last"'],
+    ['whisper-cli', `printf '[00:00:00.000 --> 00:00:02.000]   %s\\n' '${heard}'`],
+  ]) {
+    writeFileSync(join(home, 'bin', name), `#!/bin/sh\n${body}\n`)
+    chmodSync(join(home, 'bin', name), 0o755)
+  }
+  const p = Bun.spawn([process.execPath, join(import.meta.dir, 'server.ts')], {
+    cwd: home,
+    env: {
+      PATH: `${join(home, 'bin')}:/usr/bin:/bin`,
+      HOME: home,
+      AGENT_CLASS: agent,
+      TELEGRAM_STATE_DIR: state,
+      TELEGRAM_BOT_TOKEN: TOKEN,
+      TELEGRAM_CHANNEL_ROLE: 'poll',
+      TELEGRAM_API_ROOT: apiRoot,
+      TELEGRAM_TEE_DIR: tee,
+      TELEGRAM_GO_LOG: join(home, 'bridge-go.jsonl'),
+      MONTY_REACTIONS_BIN: join(home, 'bin', 'monty-reactions'),
+      ALERT_TAP_ANDON: join(home, 'bin', 'fleet-andon'),
+      ALERT_TAP_LOG: join(home, 'alert-taps.jsonl'),
+      PAGE_TOPICS_FILE: join(home, 'topics.json'),
+      TAIL_FLEET_POSTS_BIN: join(home, 'bin', 'tail-fleet-posts'),
+      FLEET_HANDOFF_AGENTS: 'Vera Werner Maya Taiichi Grady Brody Page',
+      RESPONDER_OWNERS_FILE: join(checkout, 'owners.json'),
+      RESPONDER_OWNERS_CHECKOUT: checkout,
+      TELEGRAM_RESPONDER_LOG: join(home, 'bridge-responder.jsonl'),
+      WHISPER_BIN: join(home, 'bin', 'whisper-cli'),
+      FFMPEG_BIN: join(home, 'bin', 'ffmpeg'),
+      WHISPER_MODEL: join(home, 'model.bin'),
+    },
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+  })
+  cleanups.push(() => p.kill('SIGKILL'))
+  let out = ''
+  let err = ''
+  const pump = async (stream: ReadableStream<Uint8Array>, add: (s: string) => void) => {
+    const dec = new TextDecoder()
+    for await (const chunk of stream) add(dec.decode(chunk, { stream: true }))
+  }
+  void pump(p.stdout, s => { out += s })
+  void pump(p.stderr, s => { err += s })
+  if (process.env.GO_E2E_DEBUG) cleanups.push(() => console.warn(`${agent} stderr:\n${err}\nstdout:\n${out.split("\n").slice(1).join("\n").slice(0, 6000)}`))
+  const messages = () => out.split('\n').filter(Boolean).map(l => JSON.parse(l))
+  const send = (msg: object) => { p.stdin.write(JSON.stringify(msg) + '\n'); p.stdin.flush() }
+  const events = () => messages().filter(m => m.method === 'notifications/claude/channel').map(m => m.params)
+  const teeLines = (bot: string) => {
+    const f = join(tee, `${bot}.jsonl`)
+    return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
+  }
+  return {
+    events,
+    event: (mid: number) => until(() => events().find(e => e.meta?.message_id === String(mid))),
+    logged: (bot: string, mid: number) => until(() => teeLines(bot).find(l => l.dir === 'in' && l.message_id === mid)),
+    goLog: () => (existsSync(join(home, 'bridge-go.jsonl')) ? readFileSync(join(home, 'bridge-go.jsonl'), 'utf8') : ''),
+    start: async () => {
+      send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'go-test', version: '0' } } })
+      await until(() => messages().find(m => m.id === 1))
+      send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+      await until(() => err.includes('polling as @'))
+    },
+  }
+}
+
+test('go, end to end: his typed /go is one linked reply from Vera\'s bridge and no event for her; Grady\'s bridge, sent the same, posts nothing', async () => {
+  const tee = mkdtempSync(join(tmpdir(), 'go-e2e-tee-'))
+  const veraStub = startStub('MK_VeraBot')
+  const gradyStub = startStub('MK_GradyBot')
+  const vera = startBridge('Vera', veraStub.url, tee, 'nothing is said in this case')
+  const grady = startBridge('Grady', gradyStub.url, tee, 'nothing is said in this case')
+  await Promise.all([vera.start(), grady.start()])
+  // Each bridge learns a title from a message that passes: Vera's one, Grady's the other.
+  veraStub.text(1, 101, 'first')
+  gradyStub.text(2, 102, 'second')
+  await Promise.all([vera.event(1), grady.event(2)])
+
+  veraStub.text(3, 102, '/go gamma')
+  gradyStub.text(3, 102, '/go gamma')
+  const [sent] = await until(() => veraStub.sends().length > 0 && veraStub.sends())
+  expect(sent.body.text).toContain('1 topic matches "gamma":\n• Gamma Rays\n')
+  // Both bots' title files were read: Grady's bridge learned Beta Notes, and it is counted.
+  expect(sent.body.text).toContain('This bridge knows 2 topics in this group.')
+  expect(sent.body.entities).toEqual([{ type: 'text_link', offset: sent.body.text.indexOf('Gamma Rays'), length: 'Gamma Rays'.length, url: 'https://t.me/c/4286764447/101' }])
+  expect(sent.body.message_thread_id).toBe(102)
+  expect(sent.body.reply_parameters.message_id).toBe(3)
+  expect(sent.body.link_preview_options).toEqual({ is_disabled: true })
+  expect(sent.body.parse_mode).toBeUndefined()
+
+  // A post after it arrives on each bridge; the command never did, on either.
+  veraStub.text(4, 102, 'after')
+  gradyStub.text(4, 102, 'after')
+  await Promise.all([vera.event(4), grady.event(4)])
+  expect(vera.events().map(e => e.meta.message_id)).toEqual(['1', '4'])
+  expect(grady.events().map(e => e.meta.message_id)).toEqual(['2', '4'])
+  expect((await vera.logged('MK_VeraBot', 3)).delivered).toBe(false)
+  expect((await grady.logged('MK_GradyBot', 3)).delivered).toBe(false)
+  expect(veraStub.sends().length).toBe(1)
+  expect(gradyStub.sends().length).toBe(0)
+  // The log line holds counts, never his words or a title.
+  expect(JSON.parse(vera.goLog().trim())).toMatchObject({ command: 'go', kind: 'matches', matches: 1, known: 2, sent: true, agent: 'Vera' })
+  expect(vera.goLog()).not.toContain('gamma')
+  expect(grady.goLog()).toBe('')
+})
+
+test('go, end to end: /go is added to the group menu of the answering bot alone, with what the menu showed kept', async () => {
+  const tee = mkdtempSync(join(tmpdir(), 'go-e2e-tee-'))
+  const veraStub = startStub('MK_VeraBot')
+  const gradyStub = startStub('MK_GradyBot')
+  const vera = startBridge('Vera', veraStub.url, tee, 'nothing')
+  const grady = startBridge('Grady', gradyStub.url, tee, 'nothing')
+  await Promise.all([vera.start(), grady.start()])
+  const groupMenu = (stub: typeof veraStub) => stub.calls.filter(c => c.method === 'setMyCommands' && c.body.scope?.type === 'all_group_chats')
+  const set = await until(() => groupMenu(veraStub)[0])
+  expect(set.body.commands).toEqual([{ command: 'help', description: 'What this bot can do' }, GO_COMMAND])
+  // Grady's bridge is polling and has set its private menu; it never touches a group menu.
+  await until(() => gradyStub.calls.find(c => c.method === 'setMyCommands'))
+  gradyStub.text(1, 101, 'hello')
+  await grady.event(1)
+  expect(groupMenu(gradyStub)).toEqual([])
+  expect(gradyStub.calls.filter(c => c.method === 'getMyCommands')).toEqual([])
+})
+
+test('go, end to end: a voice message whose words are "/go gamma" never runs the command, and reaches the agent as his words', async () => {
+  const tee = mkdtempSync(join(tmpdir(), 'go-e2e-tee-'))
+  const stub = startStub('MK_VeraBot')
+  const vera = startBridge('Vera', stub.url, tee, '/go gamma')
+  await vera.start()
+  stub.text(1, 101, 'first')
+  await vera.event(1)
+  // The worst case: the transcriber writes the command itself, slash and all.
+  stub.voice(2, 101)
+  const event = await vera.event(2)
+  expect(event.content).toBe('(voice message, transcribed) /go gamma')
+  expect((await vera.logged('MK_VeraBot', 2)).delivered).toBe(true)
+  // The same words typed do run it, so the silence above is the voice rule and not a dead command.
+  stub.text(3, 101, '/go gamma')
+  await until(() => stub.sends().length > 0)
+  stub.text(4, 101, 'after')
+  await vera.event(4)
+  expect(stub.sends().length).toBe(1)
+  expect(stub.sends()[0].body.reply_parameters.message_id).toBe(3)
+  expect(vera.events().map(e => e.meta.message_id)).toEqual(['1', '2', '4'])
+})
+
+test('go: words that sit where a caption is are never the command, whatever they say', () => {
+  const deps = { agent: 'Vera', loadAccess: () => ({ allowFrom: [String(MONTY)] }) }
+  // A voice message as the bridge hands it on: no text, his words in the caption.
+  for (const caption of ['/go gamma', 'go gamma', '/go', 'go']) {
+    expect(planGo(deps, { chat_id: GROUP, chat_type: 'supergroup', from: { id: MONTY }, caption, message_thread_id: THREAD, message_id: CMD_ID } as never)).toEqual({ kind: 'none' })
+  }
+  // And the typed word without its slash is chat.
+  expect(planGo(deps, { chat_id: GROUP, chat_type: 'supergroup', from: { id: MONTY }, text: 'go', message_id: CMD_ID })).toEqual({ kind: 'none' })
 })
