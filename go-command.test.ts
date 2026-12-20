@@ -109,6 +109,7 @@ test('go: a match is every typed word at the start of a word, any case, emoji ig
   const h = rig({ topics: [{ thread_id: 1, name: '🚀Rocket🛰️Plans' }] })
   await h.send('/go plans')
   expect(linksOf(h.sent).map(l => l.text)).toEqual(['🚀Rocket🛰️Plans'])
+  expect(h.sent[0].text).toContain('1 topic matches "plans":')
   // A word the query only sits inside of is not a match: "unch" is inside "Launch", not at its start.
   const g = rig()
   await g.send('/go unch')
