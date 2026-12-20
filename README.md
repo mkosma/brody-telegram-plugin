@@ -131,12 +131,22 @@ The server does not import `outbound.ts` at launch. It loads it through `outboun
 
 Between tool calls a session keeps the version it last loaded: the bridge's own posts (a tap answer, a pairing reply) are checked by that version, and take the new one after the session's next tool call.
 
+## At the usage limit
+
+When the assistant's session is refused by the shared Claude usage limit after a post of Monty's that it owes the answer to, the bridge answers for it, once per topic until the reset, and writes the post to the agent's own queue with `dispatch send`. See `limit-answer.ts`.
+
 ## Photos
 
 Inbound photos are downloaded to `~/.claude/channels/telegram/inbox/` and the
 local path is included in the `<channel>` notification so the assistant can
 `Read` it. Telegram compresses photos — if you need the original file, send it
 as a document instead (long-press → Send as File).
+
+## Voice messages
+
+Monty's voice message reaches the assistant as words: `(voice message, transcribed) ...`, with the file id as before. The bridge downloads it, converts it with `ffmpeg` and transcribes it on this machine with whisper.cpp's `whisper-cli`; nothing leaves the machine. His words are read by the gate as typed text is, so a name he says counts as a name he types. If it can't be transcribed, the message arrives as `(voice message) not transcribed: <reason>`.
+
+It needs `ffmpeg`, `whisper-cli` (both Homebrew) and the `ggml-base.en.bin` model, once per host: run `./fetch-whisper-model`, which puts it in `~/.local/share/whisper/` and checks its published SHA-256. `WHISPER_MODEL` names another file. See `voice-words.ts`.
 
 ## No history or search
 

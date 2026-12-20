@@ -41,7 +41,7 @@ import { planGroupCommand, runGroupCommand, sayGroupCommand, runWho, spawnOutput
 import { planMd, runMd, appendMdLog, spawnGroupOutput, type MdDeps, type MdPlan, type MdPlanDeps } from './md-command.ts'
 import { PhrasePicker, phrasesFile } from './phrases.ts'
 import { repliesToTopicRoot, type GroupPolicy } from './group-gate.ts'
-import { addressedBy, everyoneTagged, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
+import { addressedBy, everyoneTagged, fromMonty, inboundDecision, inboundText, safeName, parseEnvFile, ALLOWED_UPDATES } from './inbound-gate.ts'
 import { relayTags, RelayLimiter, spawnRunner, readRoster, type RelayRequest } from './tag-relay.ts'
 import {
   parseAlertTap, serveAlertTap, markAcknowledged, handleThumbsDown, logAlertReaction, readTopics, spawnOutRunner, appendTapLog, linkEntities,
@@ -67,6 +67,8 @@ import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
 import { createBreakdownKick, kickingTee, startWatchRun, watchOpenIn, WATCH_AGENT, WATCH_BIN, WATCH_FILE } from './breakdown-kick.ts'
+import { voiceWords, voiceText, voiceCaption, type VoiceDeps } from './voice-words.ts'
+import { answerAtLimit, readTails, transcriptDir, LimitAnswers, TopicOuts, type LimitDeps } from './limit-answer.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -214,7 +216,9 @@ const breakdownKick = ACCESS_AGENT === WATCH_AGENT
 // at a time, so an edit and a tap's freeze of the same message never cross.
 const sentKeyboards = new SentKeyboards()
 const messageTurns = new MessageTurns()
-const tee = sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick)))
+// Every out line also marks its topic in topicOuts: the answer at the limit is never given where the agent has answered (limit-answer.ts).
+const topicOuts = new TopicOuts()
+const tee = topicOuts.wrap(sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick))))
 // Forum topic titles, learned from what this bridge receives (topic-titles.ts).
 const topicTitles = new TopicTitles({ dir: TEE_DIR, bot: () => botUsername })
 
@@ -1600,14 +1604,42 @@ bot.on('message:document', async ctx => {
   })
 })
 
-bot.on('message:voice', async ctx => {
+// A voice message arrives as words (voice-words.ts). Monty's is transcribed
+// on this machine before the gate runs, and his words are put where a caption
+// is, so a name he says is read as a name he types. Whatever fails, the
+// message goes on as before, with the reason.
+const voiceDeps: VoiceDeps = {
+  download: async (file_id, dest) => {
+    const file = await bot.api.getFile(file_id)
+    if (!file.file_path) throw new Error('Telegram gave no file path')
+    // TELEGRAM_API_ROOT is for tests only, as for the bot above.
+    const res = await fetch(`${process.env.TELEGRAM_API_ROOT ?? 'https://api.telegram.org'}/file/bot${TOKEN}/${file.file_path}`)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    writeFileSync(dest, Buffer.from(await res.arrayBuffer()))
+  },
+  run: spawnOutput,
+}
+
+async function voiceInbound(ctx: Context & { message: NonNullable<Context['message']> & { voice: { file_id: string; file_size?: number; mime_type?: string } } }): Promise<void> {
   const voice = ctx.message.voice
-  const text = inboundText(ctx.message)!
-  await handleInbound(ctx, text, undefined, {
+  const typed = ctx.message.caption
+  // What it was always delivered as, read before the words are put on the message.
+  const plain = inboundText(ctx.message)!
+  const heard = fromMonty(loadAccess().allowFrom, ctx.from) ? await voiceWords(voiceDeps, voice) : undefined
+  const caption = voiceCaption(typed, heard)
+  if (caption !== undefined) ctx.message.caption = caption
+  await handleInbound(ctx, heard ? voiceText(typed, heard) : plain, undefined, {
     kind: 'voice',
     file_id: voice.file_id,
     size: voice.file_size,
     mime: voice.mime_type,
+  })
+}
+
+bot.on('message:voice', ctx => {
+  // Not awaited: whisper may take its whole bound, and updates are handled in turn.
+  void voiceInbound(ctx).catch(err => {
+    process.stderr.write(`telegram channel: voice message handler error (polling continues): ${err}\n`)
   })
 })
 
@@ -1792,6 +1824,30 @@ const breakdownDeps: BreakdownDeps = {
   log: entry => appendBreakdownLog(entry),
   stderr: s => process.stderr.write(s),
   onSignal: breakdownKick ? () => breakdownKick.signal() : undefined,
+}
+
+// The answer at the limit (limit-answer.ts): after a delivered post of Monty's
+// that this agent owes the answer to, the session's transcripts are watched
+// for a usage-limit refusal, and the bridge answers for the agent once per
+// topic. The post goes to the agent's own queue by `dispatch send` first.
+const limitDeps: LimitDeps = {
+  agent: ACCESS_AGENT,
+  now: Date.now,
+  sleep: ms => new Promise(r => setTimeout(r, ms)),
+  tails: since => readTails(transcriptDir(), since),
+  agentPosted: (chat_id, thread, at) => topicOuts.since(chat_id, thread, at),
+  said: new LimitAnswers(),
+  zone: () => resolveZone(spawnOutput),
+  queue: (subject, body) => spawnRunner(['dispatch', 'send', '--to', `agent:${ACCESS_AGENT}`, '--from', ACCESS_AGENT, '--tier', '2', '--subject', subject, '--body', '-'], body, 20_000),
+  post: async (chat_id, text, thread_id, reply_to) => {
+    const sent = await bot.api.sendMessage(chat_id, text, {
+      ...(thread_id != null ? { message_thread_id: thread_id } : {}),
+      reply_parameters: { message_id: reply_to, allow_sending_without_reply: true },
+    })
+    // Nobody is composing: the session was refused.
+    stopTyping(chat_id)
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+  },
 }
 
 async function handleInbound(
@@ -2018,6 +2074,9 @@ async function handleInbound(
   }).catch(err => {
     process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
   })
+
+  // Not awaited: it watches for up to a minute, and nothing in it can fail the delivery above.
+  if (msgId != null) void answerAtLimit(limitDeps, { chat_id, thread_id: threadId, message_id: msgId, ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(), responder: responder?.responder })
 }
 
 // Peer posts: one round every PEER_POLL_MS, each started only after the last
