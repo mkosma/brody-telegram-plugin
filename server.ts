@@ -537,6 +537,7 @@ const mcp = new Server(
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
       '',
       'In a group, /md <url> is served by the bridge itself: Vera\'s bridge posts the page\'s text in the topic, and it is never delivered to you as a message. If you see one anyway, do nothing.',
+      'In a group, /go and /go <words> are served by the bridge itself: Vera\'s bridge replies with links to the topics whose titles match, and it is never delivered to you as a message. If you see one anyway, do nothing.',
       '',
       'In a group, Monty can open a topic to you with /invite and close it with /excuse. The bridge applies it and answers him in the topic itself; you are told as a <channel ... command="invite"|"excuse" thread_key="..."> event, where thread_key is the topic\'s message_thread_id or "general". Do not answer it again. On an invite, read the topic with `tail-fleet-posts --thread <id> --since 24h` before you answer; you were not following it.',
       '',
