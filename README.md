@@ -131,6 +131,10 @@ The server does not import `outbound.ts` at launch. It loads it through `outboun
 
 Between tool calls a session keeps the version it last loaded: the bridge's own posts (a tap answer, a pairing reply) are checked by that version, and take the new one after the session's next tool call.
 
+## At the usage limit
+
+When the assistant's session is refused by the shared Claude usage limit after a post of Monty's that it owes the answer to, the bridge answers for it, once per topic until the reset, and writes the post to the agent's own queue with `dispatch send`. See `limit-answer.ts`.
+
 ## Photos
 
 Inbound photos are downloaded to `~/.claude/channels/telegram/inbox/` and the

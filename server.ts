@@ -67,6 +67,7 @@ import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
 import { createBreakdownKick, kickingTee, startWatchRun, watchOpenIn, WATCH_AGENT, WATCH_BIN, WATCH_FILE } from './breakdown-kick.ts'
+import { answerAtLimit, readTails, transcriptDir, LimitAnswers, TopicOuts, type LimitDeps } from './limit-answer.ts'
 
 const STATE_DIR = process.env.TELEGRAM_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'telegram')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -214,7 +215,9 @@ const breakdownKick = ACCESS_AGENT === WATCH_AGENT
 // at a time, so an edit and a tap's freeze of the same message never cross.
 const sentKeyboards = new SentKeyboards()
 const messageTurns = new MessageTurns()
-const tee = sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick)))
+// Every out line also marks its topic in topicOuts: the answer at the limit is never given where the agent has answered (limit-answer.ts).
+const topicOuts = new TopicOuts()
+const tee = topicOuts.wrap(sentKeyboards.wrap(ownSent.wrap(kickingTee(makeTee({ dir: TEE_DIR, bot: () => botUsername }), breakdownKick))))
 // Forum topic titles, learned from what this bridge receives (topic-titles.ts).
 const topicTitles = new TopicTitles({ dir: TEE_DIR, bot: () => botUsername })
 
@@ -1794,6 +1797,30 @@ const breakdownDeps: BreakdownDeps = {
   onSignal: breakdownKick ? () => breakdownKick.signal() : undefined,
 }
 
+// The answer at the limit (limit-answer.ts): after a delivered post of Monty's
+// that this agent owes the answer to, the session's transcripts are watched
+// for a usage-limit refusal, and the bridge answers for the agent once per
+// topic. The post goes to the agent's own queue by `dispatch send` first.
+const limitDeps: LimitDeps = {
+  agent: ACCESS_AGENT,
+  now: Date.now,
+  sleep: ms => new Promise(r => setTimeout(r, ms)),
+  tails: since => readTails(transcriptDir(), since),
+  agentPosted: (chat_id, thread, at) => topicOuts.since(chat_id, thread, at),
+  said: new LimitAnswers(),
+  zone: () => resolveZone(spawnOutput),
+  queue: (subject, body) => spawnRunner(['dispatch', 'send', '--to', `agent:${ACCESS_AGENT}`, '--from', ACCESS_AGENT, '--tier', '2', '--subject', subject, '--body', '-'], body, 20_000),
+  post: async (chat_id, text, thread_id, reply_to) => {
+    const sent = await bot.api.sendMessage(chat_id, text, {
+      ...(thread_id != null ? { message_thread_id: thread_id } : {}),
+      reply_parameters: { message_id: reply_to, allow_sending_without_reply: true },
+    })
+    // Nobody is composing: the session was refused.
+    stopTyping(chat_id)
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+  },
+}
+
 async function handleInbound(
   ctx: Context,
   text: string,
@@ -2018,6 +2045,9 @@ async function handleInbound(
   }).catch(err => {
     process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
   })
+
+  // Not awaited: it watches for up to a minute, and nothing in it can fail the delivery above.
+  if (msgId != null) void answerAtLimit(limitDeps, { chat_id, thread_id: threadId, message_id: msgId, ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(), responder: responder?.responder })
 }
 
 // Peer posts: one round every PEER_POLL_MS, each started only after the last
