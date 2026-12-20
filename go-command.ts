@@ -257,7 +257,7 @@ export async function runGo(deps: GoDeps, plan: Extract<GoPlan, { kind: 'run' }>
   const recency = deps.lastPosted(plan.chat_id)
   const linkable = known.filter(t => topicUrl(plan.chat_id, t.thread_id) != null)
   const toLine = (t: GoTopic): GoLine => ({ title: t.name, url: topicUrl(plan.chat_id, t.thread_id) })
-  const foot = `This bridge knows ${plural(known.length, 'topic', 'topics')} in this group. A topic nobody has posted in since its title was learned may be missing or carry an old name.`
+  const foot = `I know ${plural(known.length, 'topic', 'topics')} by name. A quiet or renamed one may be missing.`
   const whole = listGo(linkable, recency).map(toLine)
 
   let kind: GoResult['kind']
@@ -267,10 +267,10 @@ export async function runGo(deps: GoDeps, plan: Extract<GoPlan, { kind: 'run' }>
   if (plan.words.length === 0) {
     if (linkable.length === 0) {
       kind = 'empty'
-      chunks = renderGo('No topic is known in this group yet.', [], foot)
+      chunks = renderGo("I don't know any topics here yet.", [], foot)
     } else {
       kind = 'list'
-      chunks = renderGo(`Every topic, most recent Monty post first (${plural(linkable.length, 'topic', 'topics')}):`, whole, foot)
+      chunks = renderGo(`Every topic, the one you posted in last first:`, whole, foot)
     }
   } else {
     const found = findGo(goWords(plan.words.join(' ')), linkable, recency)

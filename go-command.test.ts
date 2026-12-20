@@ -202,22 +202,22 @@ test('go: the bare command lists every topic, one per line, Monty\'s latest post
   expect(links.map(l => l.text).slice(0, 3)).toEqual(['Launch Retro', 'Beta Notes', 'Alpha Launch'])
   expect(links.length).toBe(TOPICS.length)
   expect(new Set(links.map(l => l.text))).toEqual(new Set(TOPICS.map(t => t.name)))
-  expect(r.sent[0].text).toContain('Every topic, most recent Monty post first')
+  expect(r.sent[0].text).toContain('Every topic, the one you posted in last first:')
 })
 
 test('go: the reply says how many topics it knows', async () => {
   const r = rig()
   await r.send('/go gamma')
-  expect(r.sent[0].text).toContain(`This bridge knows ${TOPICS.length} topics in this group.`)
+  expect(r.sent[0].text).toContain(`I know ${TOPICS.length} topics by name.`)
   const one = rig({ topics: [{ thread_id: 1, name: 'Solo' }] })
   await one.send('/go')
-  expect(one.sent[0].text).toContain('knows 1 topic in this group.')
+  expect(one.sent[0].text).toContain('I know 1 topic by name.')
 })
 
 test('go: a group with no known topics says so, and posts no link', async () => {
   const r = rig({ topics: [] })
   await r.send('/go')
-  expect(r.sent[0].text).toContain('No topic is known in this group yet.')
+  expect(r.sent[0].text).toContain("I don't know any topics here yet.")
   expect(linksOf(r.sent)).toEqual([])
 })
 
@@ -479,7 +479,7 @@ test('go, end to end: his typed /go is one linked reply from Vera\'s bridge and 
   const [sent] = await until(() => veraStub.sends().length > 0 && veraStub.sends())
   expect(sent.body.text).toContain('1 topic matches "gamma":\n• Gamma Rays\n')
   // Both bots' title files were read: Grady's bridge learned Beta Notes, and it is counted.
-  expect(sent.body.text).toContain('This bridge knows 2 topics in this group.')
+  expect(sent.body.text).toContain('I know 2 topics by name.')
   expect(sent.body.entities).toEqual([{ type: 'text_link', offset: sent.body.text.indexOf('Gamma Rays'), length: 'Gamma Rays'.length, url: 'https://t.me/c/4286764447/101' }])
   expect(sent.body.message_thread_id).toBe(102)
   expect(sent.body.reply_parameters.message_id).toBe(3)
