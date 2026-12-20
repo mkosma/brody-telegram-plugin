@@ -51,6 +51,11 @@ export const LIMIT_POLL_MS = 2_000
 export const TAIL_BYTES = 256 * 1024
 /** How long one answer covers a topic when the refusal names no reset time. */
 export const NO_RESET_QUIET_MS = 60 * 60 * 1000
+/**
+ * The longest one answer covers a topic. A weekly limit can last days, and a
+ * post of his the next day must not meet silence.
+ */
+export const MOST_QUIET_MS = 4 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
 
 export type LimitRow = {
@@ -189,7 +194,7 @@ export function readTails(dir: string, since: number, maxBytes: number = TAIL_BY
 
 const topicKey = (chat_id: string | number, thread: number | undefined) => `${chat_id}:${threadKey(thread)}`
 
-/** One answer per topic until its reset time. In memory: a restart forgets it. */
+/** One answer per topic until its reset time, or MOST_QUIET_MS if that is sooner. In memory: a restart forgets it. */
 export class LimitAnswers {
   private until = new Map<string, number>()
 
@@ -199,6 +204,11 @@ export class LimitAnswers {
     if ((this.until.get(k) ?? 0) > now) return false
     this.until.set(k, until)
     return true
+  }
+
+  /** The answer did not go out, so his next post in the topic gets one. */
+  release(chat_id: string, thread: number | undefined): void {
+    this.until.delete(topicKey(chat_id, thread))
   }
 }
 
@@ -283,7 +293,7 @@ export async function answerAtLimit(deps: LimitDeps, post: LimitPost): Promise<L
 
     const now = deps.now()
     const until = untilPhrase(row.resetsAt, now, await deps.zone())
-    const quietUntil = until !== undefined ? row.resetsAt! : now + NO_RESET_QUIET_MS
+    const quietUntil = until !== undefined ? Math.min(row.resetsAt!, now + MOST_QUIET_MS) : now + NO_RESET_QUIET_MS
 
     // The word "I'll answer it then" is given only for a post that is in the agent's queue.
     const where = `${post.chat_id}/${post.thread_id ?? 'General'}`
@@ -304,7 +314,12 @@ export async function answerAtLimit(deps: LimitDeps, post: LimitPost): Promise<L
     if (queued.rc !== 0) stderr(`telegram channel: limit answer: post ${post.message_id} not written to ${deps.agent}'s queue (exit ${queued.rc}): ${queued.stderr.trim().split('\n').pop() ?? ''}\n`)
 
     if (!deps.said.take(post.chat_id, post.thread_id, quietUntil, now)) return 'already-said'
-    await deps.post(post.chat_id, limitMessage(until, queued.rc === 0), post.thread_id, post.message_id)
+    try {
+      await deps.post(post.chat_id, limitMessage(until, queued.rc === 0), post.thread_id, post.message_id)
+    } catch (e) {
+      deps.said.release(post.chat_id, post.thread_id)
+      throw e
+    }
     return 'said'
   } catch (e) {
     stderr(`telegram channel: limit answer failed (delivery unaffected): ${e}\n`)

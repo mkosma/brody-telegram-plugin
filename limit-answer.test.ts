@@ -13,7 +13,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import {
   answerAtLimit, limitRows, resetFromText, untilPhrase, limitMessage, transcriptDir, readTails, owesAnswer,
-  LimitAnswers, TopicOuts, LIMIT_WATCH_MS, NO_RESET_QUIET_MS, type LimitDeps, type LimitPost,
+  LimitAnswers, TopicOuts, LIMIT_WATCH_MS, MOST_QUIET_MS, NO_RESET_QUIET_MS, type LimitDeps, type LimitPost,
 } from './limit-answer.ts'
 
 const ZONE = 'America/Chicago'
@@ -240,6 +240,30 @@ test('limit: with no reset time one answer covers the topic for an hour', async 
   r.clock.t = T0 + NO_RESET_QUIET_MS + 60_000
   r.transcript.text += WEEKLY_NO_RESET(r.clock.t + 400) + '\n'
   expect(await answerAtLimit(r.deps, { ...POST, message_id: 10641 })).toBe('said')
+})
+
+test('limit: a limit that lasts days is answered again after a few hours, not only once until the reset', async () => {
+  const r = rig()
+  r.transcript.text = WEEKLY(T0 + 400) + '\n'
+  expect(await answerAtLimit(r.deps, POST)).toBe('said')
+  r.clock.t = T0 + MOST_QUIET_MS - 60_000
+  r.transcript.text += WEEKLY(r.clock.t + 400) + '\n'
+  expect(await answerAtLimit(r.deps, { ...POST, message_id: 10640 })).toBe('already-said')
+  r.clock.t = T0 + MOST_QUIET_MS + 60_000
+  r.transcript.text += WEEKLY(r.clock.t + 400) + '\n'
+  expect(await answerAtLimit(r.deps, { ...POST, message_id: 10641 })).toBe('said')
+})
+
+test('limit: an answer that did not go out covers nothing, so his next post gets one', async () => {
+  const r = rig()
+  const { post } = r.deps
+  r.deps.post = async () => { throw new Error('Telegram refused it') }
+  r.transcript.text = WEEKLY(T0 + 400) + '\n'
+  expect(await answerAtLimit(r.deps, POST)).toBe('failed')
+  r.deps.post = post
+  r.clock.t = T0 + 120_000
+  r.transcript.text += WEEKLY(r.clock.t + 400) + '\n'
+  expect(await answerAtLimit(r.deps, { ...POST, message_id: 10640 })).toBe('said')
 })
 
 // --- Never claims more than it knows ----------------------------------------------
