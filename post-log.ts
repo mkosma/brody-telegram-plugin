@@ -4,8 +4,9 @@
  * `tail-fleet-posts` (monty-ops) merges every bot's file into one timeline.
  *
  * NOT ONLY POSTS. A reaction that was not handed to the session is one line
- * (own-sent.ts, type "reaction"), and a button tap in a group is one line
- * (tap-log.ts, type "tap"). Both name the message in a field other than
+ * (own-sent.ts, type "reaction"), a button tap in a group is one line
+ * (tap-log.ts, type "tap"), and a reply that was held and never sent is one
+ * line (one-answer.ts, dir "held", type "hold"), which names no message. The first two name the message in a field other than
  * `message_id` and the user in one other than `from_id`, so a reader that
  * takes a post of his by those two fields passes them over.
  *
@@ -181,6 +182,8 @@ export function outEntry(p: {
   entities?: unknown[]
   /** Telegram's link_preview_options for the message, when its answer gives them: set only when the preview was changed. */
   link_preview_options?: unknown
+  /** The bridge wrote this post itself (a command's answer, a failure line): it is not the agent's (one-answer.ts). */
+  by_bridge?: true
 }): Record<string, unknown> {
   const buttons = teeButtons(p.reply_markup)
   const entry: Record<string, unknown> = {
@@ -192,6 +195,7 @@ export function outEntry(p: {
     reply_to: p.reply_to ?? null,
     text: p.text,
     edit: p.edit,
+    ...(p.by_bridge ? { by_bridge: true } : {}),
     ...(buttons ? { buttons } : {}),
     keyboard: teeKeyboard(p.reply_markup),
     ...(p.rendered !== undefined ? { rendered: p.rendered, entities: p.entities ?? [] } : {}),

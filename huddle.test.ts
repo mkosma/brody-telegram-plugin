@@ -199,7 +199,7 @@ test('huddle: the server plans it before the gate, drops a command, and lets an 
   // Every post the huddle makes is recorded as a huddle post, and the plan asks that record.
   expect(src).toContain("  isHuddlePost: (chat_id, message_id) => huddlePosts.has(chat_id, message_id),\n")
   expect(src).toContain("  posted: (chat_id, message_id) => huddlePosts.note(chat_id, message_id),\n")
-  expect(src).toContain("    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))\n    return sent.message_id\n  },\n}\n\n// Inbound context stamp")
+  expect(src).toContain("    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))\n    return sent.message_id\n  },\n}\n\n// Inbound context stamp")
   expect(src).toContain("const huddlePosts = new HuddlePosts({ file: () => (botUsername ? huddlePostsFile(TEE_DIR, botUsername) : undefined) })")
 })
 

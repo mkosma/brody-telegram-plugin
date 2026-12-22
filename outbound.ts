@@ -14,7 +14,8 @@
  *   1. THE PRIVATE-CHAT GATE   no post into a private chat but a named exemption
  *   2. REFERENCE LINKS         his items and issue references become links
  *   3. THE SEND PATH           reply, react and edit_message: the format, the
- *                              chunks, the copy-button check
+ *                              chunks, the copy-button check, and the hold on
+ *                              a second answer in another agent's topic
  *
  * The server calls the functions named in OUTBOUND_EXPORTS (outbound-loader.ts).
  * A version of this file that lacks one of them is not loaded, and the last
@@ -26,6 +27,7 @@ import { readFile } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, extname, join } from 'path'
 import { InputFile } from 'grammy'
+import type { ReplyCheck } from './one-answer.ts'
 import { isGroupChatId, outEntry, safeTee, type Tee } from './post-log.ts'
 import type { RelayOutcome, RelayRequest } from './tag-relay.ts'
 
@@ -467,16 +469,22 @@ export type ReplyDeps = {
   /** Told of each text message sent, so pin_message knows this bot's own posts (pin.ts). */
   sent?: (post: { chat_id: string; thread_id: number | undefined; message_id: number; text: string }) => void
   /**
+   * May this reply go into its topic (one-answer.ts)? Asked before anything is
+   * sent, and the one hook that can refuse: a `held` is the tool's error. It
+   * keeps its own bound. Absent or throwing, the reply goes out.
+   */
+  check?: (post: NotePost) => Promise<ReplyCheck>
+  /**
    * What the agent is told about where it just posted (post-notes.ts): lines
    * added to the result after its first. Asked once the whole reply has gone
    * out to a group, and waited on for NOTES_TIMEOUT_MS at most. Absent, late or
-   * throwing, the result is the plain sent line.
+   * throwing, the result is the plain sent line. It is handed what `check` found.
    */
-  notes?: (post: NotePost) => Promise<string[]> | string[]
+  notes?: (post: NotePost, check?: ReplyCheck) => Promise<string[]> | string[]
 }
 
-/** A reply that went out, as the notes are asked about it: the text is the agent's own. */
-export type NotePost = { chat_id: string; thread_id: number | undefined; text: string }
+/** A reply, as the check and the notes are asked about it: the text is the agent's own, and `files` is how many it carries. */
+export type NotePost = { chat_id: string; thread_id: number | undefined; text: string; files?: number }
 
 /** The longest a reply's result waits on its notes after the post has gone out: the bound of the reads behind them (responder.ts, ACCESS_TIMEOUT_MS). */
 export const NOTES_TIMEOUT_MS = 2_000
@@ -487,12 +495,12 @@ export const NOTES_TIMEOUT_MS = 2_000
  * delay it. Never for a private chat. A failure anywhere in a note's code
  * costs one stderr line and leaves the plain result.
  */
-export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeoutMs: number = NOTES_TIMEOUT_MS): Promise<string[]> {
+export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeoutMs: number = NOTES_TIMEOUT_MS, check?: ReplyCheck): Promise<string[]> {
   if (!notes || !isGroupChatId(post.chat_id)) return []
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const late = new Promise<'late'>(resolve => { timer = setTimeout(() => resolve('late'), timeoutMs) })
-    const got = await Promise.race([Promise.resolve().then(() => notes(post)), late])
+    const got = await Promise.race([Promise.resolve().then(() => notes(post, check)), late])
     if (got === 'late') {
       process.stderr.write(`telegram channel: the notes for a reply were not ready in ${timeoutMs}ms (post unaffected)\n`)
       return []
@@ -503,6 +511,16 @@ export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeou
     return []
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/** What the check says of this reply, or undefined where there is none. A check that throws holds nothing. */
+async function checkFor(check: ReplyDeps['check'], post: NotePost): Promise<ReplyCheck | undefined> {
+  try {
+    return await check?.(post)
+  } catch (err) {
+    process.stderr.write(`telegram channel: the one-answer check failed, so the reply goes out: ${err}\n`)
+    return undefined
   }
 }
 
@@ -710,11 +728,17 @@ export async function runReply(
     }
   }
 
+  // The last thing before the send, so a reply let through is one that is sent.
+  const post: NotePost = { chat_id, thread_id: message_thread_id, text, ...(files.length > 0 ? { files: files.length } : {}) }
+  const check = await checkFor(deps.check, post)
+  if (check?.held !== undefined) throw new Error(check.held)
+
   let ok = false
   try {
     await sendAll()
     ok = true
   } finally {
+    check?.done?.(sentIds)
     if (isGroupChatId(chat_id)) {
       const entries = posts.map(p => outEntry({
         chat_id, thread_id: message_thread_id, message_id: p.message_id, reply_to: p.reply_to, text: p.text, edit: false,
@@ -748,7 +772,7 @@ export async function runReply(
       ? `sent (id: ${sentIds[0]})`
       : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
   // The sent line stays the first line, exactly as it was; a note is a line after it.
-  const notes = await notesFor(deps.notes, { chat_id, thread_id: message_thread_id, text })
+  const notes = await notesFor(deps.notes, post, NOTES_TIMEOUT_MS, check)
   return { content: [{ type: 'text', text: [result, ...notes].join('\n') }] }
 }
 

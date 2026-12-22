@@ -63,6 +63,7 @@ import { SentPosts, loggedPost, filePinStore, runPinMessage, runUnpinMessage, ru
 import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
+import { checkReply, OwnPosts, recentPostsReader, welcomeReader, type CheckDeps } from './one-answer.ts'
 import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
@@ -860,12 +861,26 @@ const noteDeps: NoteDeps = {
   isForum: chat_id => forumChats.has(chat_id) || topicTitles.knowsChat(chat_id),
   agent: ACCESS_AGENT,
   bot: () => botUsername,
-  // The owners record by the responder's own bounded reader, and the topic's
-  // last day by the post logs' one reader (peer-posts.ts), bounded alike.
-  readOwners: ownersReader({ run: spawnOutput, ...ownersPath() }),
   roster: readRoster,
+  // The topic's last day by the post logs' one reader (peer-posts.ts), bounded.
   posts: topicPostsReader({ run: spawnOutput }),
   ownMessage: (chat_id, message_id) => ownSent.has(chat_id, message_id),
+}
+
+// One answer in another agent's topic (one-answer.ts), asked before a reply is
+// sent. The owners record is read by the responder's own bounded reader.
+const checkDeps: CheckDeps = {
+  access: noteDeps.access,
+  agent: ACCESS_AGENT,
+  bot: noteDeps.bot,
+  roster: readRoster,
+  ownMessage: noteDeps.ownMessage,
+  ownThread: (chat_id, message_id) => ownSent.threadOf(chat_id, message_id),
+  readOwners: ownersReader({ run: spawnOutput, ...ownersPath() }),
+  recent: recentPostsReader({ run: spawnOutput }),
+  welcome: welcomeReader({ run: spawnOutput }),
+  own: new OwnPosts(),
+  tee,
 }
 
 // The arguments of reply or edit_message with their keyboard checked and, for
@@ -896,7 +911,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // here, and a bad callback_data refuses the reply before anything is sent.
         const replyArgs = withCheckedKeyboard(args)
         return await runReply(
-          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), notes: p => replyNotes(noteDeps, p) },
+          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkReply(checkDeps, p), notes: (p, found) => replyNotes(noteDeps, p, found) },
           replyArgs,
         )
       }
@@ -1072,7 +1087,7 @@ const omfTapDeps: OmfTapDeps = {
   run: spawnRunner,
   send: async (chat_id, text, thread_id) => {
     const sent = await bot.api.sendMessage(chat_id, text, { ...(thread_id != null ? { message_thread_id: thread_id } : {}), ...exempt('tap-answer') })
-    if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+    if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   },
   stderr: s => process.stderr.write(s),
 }
@@ -1136,7 +1151,7 @@ const alertSend = async (chat_id: string, text: string, opts: SendOpts) => {
     ...(entities ? { entities, link_preview_options: { is_disabled: true } } : {}),
     ...exempt('tap-answer'),
   })
-  if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+  if (isGroupChatId(chat_id)) safeTee(tee, outEntry({ chat_id, thread_id: opts.thread_id, message_id: sent.message_id, reply_to: opts.reply_to, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   return sent
 }
 const alertTapDeps: AlertTapDeps = {
@@ -1717,7 +1732,7 @@ function commandDeps(ctx: Context, text: string): CommandDeps<Access> {
     saveAccess,
     answer: async (chat_id, answer, thread_id) => {
       const sent = await bot.api.sendMessage(chat_id, answer, thread_id != null ? { message_thread_id: thread_id } : {})
-      safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text: answer, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+      safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text: answer, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
     },
     notify: (verb, key) => {
       const threadId = ctx.message?.message_thread_id
@@ -1758,7 +1773,7 @@ const mdDeps: MdDeps = {
       ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   },
   postFile: async (chat_id, path, filename, caption, thread_id, reply_to) => {
     const sent = await bot.api.sendDocument(chat_id, new InputFile(path, filename), {
@@ -1766,7 +1781,7 @@ const mdDeps: MdDeps = {
       ...(thread_id != null ? { message_thread_id: thread_id } : {}),
       ...(reply_to != null ? { reply_parameters: { message_id: reply_to, allow_sending_without_reply: true } } : {}),
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text: `(document: ${filename}) ${caption}`, edit: false }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text: `(document: ${filename}) ${caption}`, edit: false, by_bridge: true }))
   },
   log: entry => appendMdLog({ ...entry, bot: botUsername || null, agent: ACCESS_AGENT }),
 }
@@ -1783,7 +1798,7 @@ const goDeps: GoDeps = {
       entities,
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   },
   log: entry => appendGoLog({ ...entry, bot: botUsername || null, agent: ACCESS_AGENT }),
 }
@@ -1808,7 +1823,7 @@ const huddleDeps: HuddleDeps = {
       ...(markdown ? { parse_mode: 'MarkdownV2' as const } : {}),
       link_preview_options: { is_disabled: true },
     })
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
     return sent.message_id
   },
 }
@@ -1865,7 +1880,7 @@ const limitDeps: LimitDeps = {
     })
     // Nobody is composing: the session was refused.
     stopTyping(chat_id)
-    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
+    safeTee(tee, outEntry({ chat_id, thread_id, message_id: sent.message_id, reply_to, text, edit: false, by_bridge: true, rendered: sent.text, entities: sent.entities, link_preview_options: sent.link_preview_options }))
   },
 }
 

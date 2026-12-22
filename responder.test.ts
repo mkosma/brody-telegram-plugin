@@ -309,7 +309,7 @@ test('owner: the record unreadable is unknown, never a guess and never "no owner
 
 test('owners record: parsed for chat and owners; a file not in the record\'s shape is unreadable', () => {
   expect(parseOwners(JSON.stringify({ chat_id: GROUP, topics: { '503': { name: 'Page', owner: 'Page' }, '40': { name: 'Fleet setup' } } })))
-    .toEqual({ ok: true, record: { chat_id: GROUP, owners: { '503': 'Page' } } })
+    .toEqual({ ok: true, record: { chat_id: GROUP, owners: { '503': 'Page' }, names: { '503': 'Page', '40': 'Fleet setup' } } })
   for (const bad of ['{not json', '[]', '{"topics":{}}', JSON.stringify({ chat_id: GROUP, topics: [] }), JSON.stringify({ chat_id: GROUP, topics: { '1': { owner: 7 } } })]) expect(parseOwners(bad).ok).toBe(false)
 })
 
@@ -332,7 +332,7 @@ test('owners record: absent from a present checkout is no owners; a missing chec
   writeFileSync(file, '{not json')
   expect((await ownersReader({ run: spawnOutput, file, checkout })()).ok).toBe(false)
   writeFileSync(file, JSON.stringify({ chat_id: GROUP, topics: { '1088': { owner: 'Brody' } } }))
-  expect(await ownersReader({ run: spawnOutput, file, checkout })()).toEqual({ ok: true, record: { chat_id: GROUP, owners: { '1088': 'Brody' } } })
+  expect(await ownersReader({ run: spawnOutput, file, checkout })()).toEqual({ ok: true, record: { chat_id: GROUP, owners: { '1088': 'Brody' }, names: {} } })
   // Unreadable by permission is a failed read, not absent.
   chmodSync(file, 0o000)
   expect((await ownersReader({ run: spawnOutput, file, checkout })()).ok).toBe(false)

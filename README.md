@@ -97,10 +97,20 @@ After a tap the bridge edits the message's keyboard: the chosen button becomes "
 
 An edit keeps the buttons. Telegram removes the keyboard of a message edited without one, so `edit_message` sends back the keyboard the message has now: the one in the newest line of this bot's post log for that message, which is the frozen one after a tap (`keyboard-now.ts`). When the log cannot say (no line for the message, a line that does not parse, or a copy button sent before the last restart, whose text the log never holds), the edit sends none, as it did before, and its result adds `its buttons, if it had any, were removed: <why>`. The bridge's own changes to one message run one at a time, so a tap that lands while an edit is being sent is frozen after the edit and not undone by it. A program outside the bridge that changes a keyboard with the bot's token and writes no post-log line leaves the log stale.
 
-The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (id: N)` stays the first line, exactly as it was, and each note is a line after it. A note is text in the tool's result and nothing else: no post is refused, changed, delayed or added to, the notes are asked for after the whole reply has gone out, the result waits on them for two seconds at most, and any failure in them leaves the plain result. There are none on a private chat.
+**One answer in another agent's topic** (`one-answer.ts`). Before a `reply` is sent into a topic that the owners record (`agents/topics/owners.json` in the agents repo) gives to another agent, the bridge checks it, and it can hold it: nothing is sent, and the tool returns an error that names the owner, the agent's own topic and the welcome. A topic with no owner on record is open to everyone. The reply goes through when any one of these holds:
 
-- In a topic where this bot hears only tagged posts, the note says his typed answer will reach the agent only as a reply to that message or with its name in it. Presence is this bot's own access, decided by the function its gate uses.
-- In a topic the owners record (`agents/topics/owners.json` in the agents repo) gives to another agent, the note names the owner. It is left out when Monty's newest post there within 24 hours, or the owner's, tags this agent, names it or replies to it, and when the reply is at most two lines with a link to another topic (`https://t.me/c/<chat>/<topic>/<message>`). Who posted there is read from the post logs by `tail-fleet-posts --json`, bounded at two seconds like the owners read. An owners record that cannot be read adds no note and writes one line to stderr.
+1. the topic has no owner, or this agent owns it;
+2. it is at most two lines with a link to another topic (`https://t.me/c/<chat>/<topic>/<message>`), and carries no file;
+3. since this agent's last full post there, and within 24 hours, Monty tagged it, named it, called `@everyone`, replied to one of its messages, tapped a button on one, or reacted to one;
+4. since that post, and within 24 hours, the owner's agent named it there;
+5. the owner has welcomed it there: `welcome-agent-to-topic` in monty-ops, for at most 168 hours.
+
+A full post is one rule 2 would not have passed, in however many parts; an edit is none, and neither is a line the bridge wrote itself (`by_bridge` in the post log). There is no override, and sending a held reply again is held again. The post that rule 3 or 4 lets through carries one line, that it is the one post and where the next goes. When the check cannot tell (a record or the post logs unreadable, cut, or not read within two seconds, or anything throwing), the reply goes out and one line goes to stderr. A reply into another agent's topic waits for one read of both hosts' post logs; one into a topic with no owner does not. `tail-fleet-posts --holds` lists what was held, on both hosts.
+
+The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (id: N)` stays the first line, exactly as it was, and each note is a line after it. A note is text in the tool's result and nothing else: no note refuses, changes, delays or adds to a post, the notes are asked for after the whole reply has gone out, the result waits on them for two seconds at most, and any failure in them leaves the plain result. There are none on a private chat.
+
+- In a topic where this bot hears only tagged posts, the note says his typed answer will reach the agent only as a reply to that message or with its name in it. Presence is this bot's own access, decided by the function its gate uses. The line on an agent's one post in another agent's topic stands in its place.
+- On a reply into another agent's topic that went out because the check could not tell, the note names the owner.
 - In a topic with no owner where another agent's bot has posted in the last 24 hours, a reply that does not begin with this agent's name is told to start with it (`Grady: ...`).
 
 Inbound messages trigger a typing indicator automatically - Telegram shows
@@ -114,7 +124,7 @@ The server does not import `outbound.ts` at launch. It loads it through `outboun
 
 - The private-chat gate: the refusal, its wording and the table of named exemptions.
 - Reference links: which references become links, the short repo names, and where nothing is linked.
-- The send path of `reply`, `react` and `edit_message`: the format, the chunks, the copy-button check, and what goes to the post log and the tag relay.
+- The send path of `reply`, `react` and `edit_message`: the format, the chunks, the copy-button check, the refusal of a reply the one-answer check held, and what goes to the post log and the tag relay. The check itself is in `one-answer.ts` and needs a restart.
 
 `pin_message`, `unpin_message` and the forum-topic tools are not in that file, and the gate they call is, so a change to the gate is live for them too.
 

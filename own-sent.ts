@@ -47,23 +47,30 @@ export type SeedOpts = {
 const ownKey = (chat_id: string | number, message_id: number | string) => `${chat_id}/${message_id}`
 
 export class OwnSent {
-  private keys = new Set<string>()
+  /** Each message, and its topic when a line for it named one. */
+  private keys = new Map<string, number | undefined>()
   private isSeeded = false
   constructor(private max: number = OWN_SENT_MAX) {}
 
   get seeded(): boolean { return this.isSeeded }
   get size(): number { return this.keys.size }
 
-  note(chat_id: string | number, message_id: number): void {
+  note(chat_id: string | number, message_id: number, thread_id?: unknown): void {
     const k = ownKey(chat_id, message_id)
     // Re-noting (an edit) makes it the newest, so it is the last to be dropped.
+    const thread = typeof thread_id === 'number' ? thread_id : this.keys.get(k)
     this.keys.delete(k)
-    this.keys.add(k)
-    while (this.keys.size > this.max) this.keys.delete(this.keys.values().next().value as string)
+    this.keys.set(k, thread)
+    while (this.keys.size > this.max) this.keys.delete(this.keys.keys().next().value as string)
   }
 
   has(chat_id: string | number, message_id: number): boolean {
     return this.keys.has(ownKey(chat_id, message_id))
+  }
+
+  /** The topic one of these messages is in; undefined for General, and for one not held. */
+  threadOf(chat_id: string | number, message_id: number): number | undefined {
+    return this.keys.get(ownKey(chat_id, message_id))
   }
 
   /**
@@ -77,7 +84,7 @@ export class OwnSent {
     const read = opts.read ?? ((f: string) => readFileSync(f, 'utf8'))
     const oldest = (opts.now ?? (() => new Date()))().getTime() - OWN_SENT_MAX_AGE_MS
     const file = join(opts.dir, `${opts.bot}.jsonl`)
-    const found: Array<[string, number]> = []
+    const found: Array<[string, number, unknown]> = []
     try {
       for (const f of [`${file}.1`, file]) {
         let text: string
@@ -95,7 +102,7 @@ export class OwnSent {
           if (r.bot != null && r.bot !== opts.bot) continue
           const at = Date.parse(String(r.ts))
           if (!(at >= oldest)) continue
-          found.push([String(r.chat_id), r.message_id])
+          found.push([String(r.chat_id), r.message_id, r.thread_id])
         }
       }
     } catch (e) {
@@ -105,9 +112,9 @@ export class OwnSent {
     // Before anything sent since launch, so those stay the newest.
     const since = [...this.keys]
     this.keys.clear()
-    for (const [chat_id, message_id] of found.slice(-this.max)) this.note(chat_id, message_id)
-    for (const k of since) { this.keys.delete(k); this.keys.add(k) }
-    while (this.keys.size > this.max) this.keys.delete(this.keys.values().next().value as string)
+    for (const [chat_id, message_id, thread_id] of found.slice(-this.max)) this.note(chat_id, message_id, thread_id)
+    for (const [k, thread] of since) { this.keys.delete(k); this.keys.set(k, thread) }
+    while (this.keys.size > this.max) this.keys.delete(this.keys.keys().next().value as string)
     this.isSeeded = true
     return true
   }
@@ -116,7 +123,7 @@ export class OwnSent {
   wrap(tee: Tee): Tee {
     return entry => {
       if (entry.dir === 'out' && typeof entry.message_id === 'number' && entry.chat_id != null) {
-        this.note(String(entry.chat_id), entry.message_id)
+        this.note(String(entry.chat_id), entry.message_id, entry.thread_id)
       }
       tee(entry)
     }
