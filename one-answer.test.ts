@@ -1,0 +1,453 @@
+/**
+ * One answer in another agent's topic (one-answer.ts), and the send path that
+ * asks it (outbound.ts, runReply).
+ *
+ * Brief: agents/Grady/design/BRIEF-one-answer-in-another-agents-topic-2026-12-22.
+ * Nothing here calls Telegram. The real server.ts is run over a stub Bot API in
+ * post-notes.test.ts, "end to end, one answer".
+ */
+
+import { test, expect } from 'bun:test'
+import { mkdtempSync, mkdirSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { askedIn, checkReply, firstPostLine, heldText, OwnPosts, ownTopic, recentPostsReader, welcomeReader, type CheckDeps, type WelcomeRead } from './one-answer.ts'
+import { spawnOutput } from './invite-excuse.ts'
+import { runReply, type NotePost, type ReplyDeps } from './outbound.ts'
+import { OwnSent } from './own-sent.ts'
+import { outEntry } from './post-log.ts'
+import { RECENT_MS, replyNotes, type LogRecord } from './post-notes.ts'
+import { ACCESS_TIMEOUT_MS, parseOwners, type OwnersRead } from './responder.ts'
+import replay from './one-answer.replay.json'
+
+const GROUP = '-1004286764447'
+const MONTY = '111'
+const NOW = Date.parse('2026-12-22T18:00:00Z')
+const MIN = 60_000
+const HOUR = 60 * MIN
+const ago = (ms: number) => new Date(NOW - ms).toISOString()
+const ROSTER = ['Vera', 'Werner', 'Maya', 'Taiichi', 'Grady', 'Brody', 'Page']
+const VERAS = 1660
+const LINK = 'https://t.me/c/4286764447/1656/13001'
+
+const OWNERS = parseOwners(JSON.stringify({ chat_id: GROUP, topics: {
+  '1660': { name: 'Vera', owner: 'Vera' }, '1656': { name: 'Grady', owner: 'Grady' },
+  '39': { name: 'Maya R&D', owner: 'Maya' }, '532': { name: 'Now Playing', owner: 'Maya' },
+} }))
+
+type Over = Partial<CheckDeps> & { log?: LogRecord[]; until?: number }
+function deps(over: Over = {}): CheckDeps & { errs: string[]; holds: Array<Record<string, unknown>> } {
+  const { log, until, ...rest } = over
+  const errs: string[] = []
+  const holds: Array<Record<string, unknown>> = []
+  return {
+    access: () => ({ allowFrom: [MONTY], groups: {} }),
+    agent: 'Grady', bot: () => 'MK_GradyBot', roster: () => ROSTER,
+    // 7000: one of this bot's messages in Vera's topic from days ago. 7001: one in its own.
+    ownMessage: (_c, m) => m === 7000 || m === 7001,
+    ownThread: (_c, m) => (m === 7000 ? VERAS : m === 7001 ? 1656 : undefined),
+    readOwners: async () => OWNERS,
+    recent: async () => log ?? [],
+    welcome: async () => ({ ok: true, until }),
+    own: new OwnPosts(() => NOW),
+    tee: e => { holds.push(e) },
+    now: () => NOW,
+    stderr: l => { errs.push(l) },
+    errs, holds,
+    ...rest,
+  }
+}
+
+const post = (text = 'The full answer.', thread_id: number | undefined = VERAS, files?: number): NotePost => ({ chat_id: GROUP, thread_id, text, ...(files ? { files } : {}) })
+const his = (message_id: number, text: string, at: number, o: Record<string, unknown> = {}): LogRecord =>
+  ({ ts: ago(at), dir: 'in', chat_id: GROUP, thread_id: VERAS, message_id, reply_to: null, from_user: 'monty', from_id: MONTY, from_is_bot: false, text, ...o })
+const bots = (agent: string, message_id: number, text: string, at: number, o: Record<string, unknown> = {}): LogRecord =>
+  ({ ts: ago(at), dir: 'out', chat_id: GROUP, thread_id: VERAS, message_id, reply_to: null, text, edit: false, bot: `MK_${agent}Bot`, ...o })
+const tap = (tap_on: number, at: number, o: Record<string, unknown> = {}): LogRecord =>
+  ({ ts: ago(at), dir: 'in', type: 'tap', chat_id: GROUP, thread_id: VERAS, tap_on, data: 'yes', user_id: MONTY, handler: 'agent', bot: 'MK_GradyBot', ...o })
+/** A reaction as a peer's bridge logs it: it names no topic. */
+const reaction = (reaction_to: number, at: number, o: Record<string, unknown> = {}): LogRecord =>
+  ({ ts: ago(at), dir: 'in', type: 'reaction', chat_id: GROUP, reaction_to, emoji: '👍', action: 'added', user_id: MONTY, reacted_at: ago(at), delivered: false, reason: 'not-ours', bot: 'MK_VeraBot', ...o })
+
+const why = async (log: LogRecord[], over: Over = {}, p = post()) => (await checkReply(deps({ log, ...over }), p)).why
+
+/** runReply over a stub API, with the check wired as server.ts wires it. */
+function sender(d: CheckDeps, o: { fail?: () => boolean; tee?: ReplyDeps['tee']; slow?: boolean } = {}) {
+  let next = 20_000
+  const sent: string[] = []
+  const reply = (text: string, args: Record<string, unknown> = {}) => runReply({
+    api: {
+      async sendMessage(_c: string, t: string) {
+        if (o.slow) await Bun.sleep(30)
+        if (o.fail?.()) throw new Error('Bad Gateway')
+        sent.push(t)
+        return { message_id: next++, text: t }
+      },
+      async sendPhoto() { return { message_id: next++ } },
+      async sendDocument() { return { message_id: next++ } },
+    },
+    loadAccess: () => ({ textChunkLimit: 4000 }), assertAllowedChat: () => {}, assertSendable: () => {}, stopTyping: () => {}, tee: o.tee,
+    check: p => checkReply(d, p),
+    notes: (p, c) => replyNotes({ access: d.access, isForum: () => true, agent: d.agent, bot: d.bot, roster: d.roster, posts: async () => [], ownMessage: d.ownMessage }, p, c),
+  }, { chat_id: GROUP, message_thread_id: VERAS, text, ...args }).then(r => r.content[0].text)
+  return { sent, reply }
+}
+
+// --- the rules, in their order ----------------------------------------------------------
+
+test('one answer, rule 1: a topic with no owner and this agent\'s own topic are open, and no log is read for them', async () => {
+  let reads = 0
+  const d = deps({ recent: async () => { reads++; return [] }, welcome: async () => { reads++; return { ok: true } } })
+  expect(await checkReply(d, post('x', 40))).toEqual({ why: 'open', owner: undefined })
+  expect(await checkReply(d, post('x', 1656))).toEqual({ why: 'open', owner: 'Grady' })
+  expect((await checkReply(d, { chat_id: '-100999', thread_id: VERAS, text: 'x' })).why).toBe('open')
+  expect((await checkReply(d, { chat_id: '8123456789', thread_id: undefined, text: 'x' })).why).toBe('open')
+  expect(reads).toBe(0)
+  // A bridge that does not know its agent cannot tell the owner from anyone else.
+  expect((await checkReply({ ...d, agent: '<Agent>' }, post())).why).toBe('open')
+  expect((await checkReply(d, post())).why).toBe('held')
+})
+
+test('one answer, rule 2: at most two lines with a link to another topic, for every agent alike, and no file', async () => {
+  let reads = 0
+  const d = deps({ recent: async () => { reads++; return [] } })
+  expect(await checkReply(d, post(`Answered in my topic: ${LINK}`))).toEqual({ why: 'pointer', owner: 'Vera' })
+  expect((await checkReply({ ...d, agent: 'Page', bot: () => 'MK_PageBot' }, post(`Due today.\n${LINK}`))).why).toBe('pointer')
+  expect(reads).toBe(0)
+  expect((await checkReply(d, post(`One.\nTwo.\n${LINK}`))).why).toBe('held')
+  expect((await checkReply(d, post('See https://t.me/c/4286764447/1660/13001'))).why).toBe('held')
+  expect((await checkReply(d, post(`The report: ${LINK}`, VERAS, 1))).why).toBe('held')
+})
+
+test('one answer, rule 3: Monty tagged it, named it, replied to it or called everyone, since its last full post, within 24 hours', async () => {
+  expect(await why([his(900, '@MK_GradyBot look', 10 * MIN)])).toBe('asked')
+  expect(await why([his(900, '@grady look', 10 * MIN)])).toBe('asked')
+  expect(await why([his(900, 'Grady what do you think?', 10 * MIN)])).toBe('asked')
+  expect(await why([his(900, 'go on', 10 * MIN, { reply_to: 7000 })])).toBe('asked')
+  expect(await why([his(900, '@everyone say where you are', 10 * MIN)])).toBe('asked')
+  // Not another agent's name, a reply to another's message, a plain post, a bot, another person, or another topic.
+  expect(await why([his(900, '@MK_PageBot look', 10 * MIN)])).toBe('held')
+  expect(await why([his(900, 'go on', 10 * MIN, { reply_to: 6999 })])).toBe('held')
+  expect(await why([his(900, 'lovely', 10 * MIN)])).toBe('held')
+  expect(await why([his(900, 'Grady look', 10 * MIN, { from_is_bot: true })])).toBe('held')
+  expect(await why([his(900, 'Grady look', 10 * MIN, { from_id: '999' })])).toBe('held')
+  expect(await why([his(900, 'Grady look', 10 * MIN, { thread_id: 1656 })])).toBe('held')
+  // Within 24 hours.
+  expect(await why([his(900, 'Grady look', 23 * HOUR)])).toBe('asked')
+  expect(await why([his(900, 'Grady look', 25 * HOUR)])).toBe('held')
+  // His ask stands while he goes on to talk to someone else: it is unanswered.
+  expect(await why([his(900, 'Grady look', 2 * HOUR), his(901, 'thanks Vera', HOUR)])).toBe('asked')
+  // One full post answers it. A new ask buys one more.
+  const answered = [his(900, 'Grady look', 2 * HOUR), bots('Grady', 901, 'My answer.', HOUR)]
+  expect(await why(answered)).toBe('held')
+  expect(await why([...answered, his(902, 'thanks', 10 * MIN)])).toBe('held')
+  expect(await why([...answered, his(902, 'and the other one?', 10 * MIN, { reply_to: 901 })])).toBe('asked')
+})
+
+test('one answer, rule 3: a tap on one of its messages here, or a reaction to one, since its last full post', async () => {
+  const mine = bots('Grady', 901, 'Shall I?', HOUR)
+  expect(await why([mine])).toBe('held')
+  expect(await why([mine, tap(901, 10 * MIN)])).toBe('asked')
+  expect(await why([mine, reaction(901, 10 * MIN)])).toBe('asked')
+  // A message from days ago is known by what the bridge itself sent, with its topic.
+  expect(await why([reaction(7000, 10 * MIN)])).toBe('asked')
+  expect(await why([tap(7000, 10 * MIN)])).toBe('asked')
+  // Not on another's message, by another person, in another topic, before the last post, or a reaction taken off.
+  expect(await why([mine, tap(955, 10 * MIN)])).toBe('held')
+  expect(await why([mine, reaction(955, 10 * MIN)])).toBe('held')
+  expect(await why([mine, tap(901, 10 * MIN, { user_id: '999' })])).toBe('held')
+  expect(await why([mine, reaction(901, 10 * MIN, { user_id: '999' })])).toBe('held')
+  expect(await why([mine, reaction(7001, 10 * MIN)])).toBe('held')
+  expect(await why([mine, reaction(901, 10 * MIN, { action: 'removed' })])).toBe('held')
+  expect(await why([mine, tap(901, 50 * MIN), bots('Grady', 910, 'Done, in full.', 40 * MIN)])).toBe('held')
+  expect(await why([mine, reaction(901, 50 * MIN), bots('Grady', 910, 'Done, in full.', 40 * MIN)])).toBe('held')
+})
+
+test("one answer, rule 4: the owner's agent named it since its last full post, within 24 hours, and that buys one post", async () => {
+  expect(await why([bots('Vera', 910, '@MK_GradyBot is the bridge dropping these?', 10 * MIN)])).toBe('asked')
+  expect(await why([bots('Vera', 910, 'Grady, is the bridge dropping these?', 10 * MIN)])).toBe('asked')
+  expect(await why([bots('Vera', 910, 'Reconciled.', 10 * MIN)])).toBe('held')
+  // Only the owner, only by name: another agent's tag and a bare reply are not it.
+  expect(await why([bots('Page', 910, '@MK_GradyBot look', 10 * MIN)])).toBe('held')
+  expect(await why([bots('Vera', 910, 'Go on.', 10 * MIN, { reply_to: 7000 })])).toBe('held')
+  expect(await why([bots('Vera', 910, 'Grady, look', 25 * HOUR)])).toBe('held')
+  // As the post now stands.
+  expect(await why([bots('Vera', 910, 'Reconciled.', 20 * MIN), bots('Vera', 910, 'Reconciled. Grady, look', 10 * MIN, { edit: true })])).toBe('asked')
+  // One post.
+  expect(await why([bots('Vera', 910, 'Grady, look', 20 * MIN), bots('Grady', 911, 'My answer.', 10 * MIN)])).toBe('held')
+})
+
+test('one answer, rule 5: a welcome on record lets every post through while it lasts, with no line, and an expired one does not', async () => {
+  const d = deps({ until: NOW + HOUR })
+  for (let i = 0; i < 2; i++) {
+    const c = await checkReply(d, post())
+    expect([c.why, c.line]).toEqual(['welcome', undefined])
+  }
+  expect(await why([], { until: NOW - 1 })).toBe('held')
+  expect(await why([], { until: undefined })).toBe('held')
+  // Asked and welcomed: the line would say the next post cannot go here, and it can.
+  const both = await checkReply(deps({ until: NOW + HOUR, log: [his(900, 'Grady look', MIN)] }), post())
+  expect([both.why, both.line]).toEqual(['asked', undefined])
+})
+
+test("one answer: a short pointer, an edit and a line the bridge wrote are not this agent's full post", async () => {
+  const asked = his(900, 'Grady look', HOUR)
+  expect(await why([asked, bots('Grady', 901, `In my topic: ${LINK}`, 30 * MIN)])).toBe('asked')
+  // A post from before the day the logs are read for, edited since his tap on it: the edit does not answer the tap.
+  expect(await why([tap(880, 40 * MIN), bots('Grady', 880, 'An older post, edited.', 30 * MIN, { edit: true })])).toBe('asked')
+  expect(await why([asked, bots('Grady', 901, "I'm at the usage limit until 3:00p.", 30 * MIN, { by_bridge: true })])).toBe('asked')
+  expect(await why([asked, bots('Grady', 901, 'The answer.', 30 * MIN)])).toBe('held')
+  // The mark is outEntry's, and only when it is given.
+  const e = { chat_id: GROUP, message_id: 1, text: 'x', edit: false }
+  expect(outEntry({ ...e, by_bridge: true }).by_bridge).toBe(true)
+  expect('by_bridge' in outEntry(e)).toBe(false)
+})
+
+// --- held -------------------------------------------------------------------------------
+
+test('one answer: a held reply sends nothing, and its error names the owner, the topic to post in, and the welcome', async () => {
+  const d = deps({ log: [his(900, 'Grady look', HOUR), bots('Grady', 901, 'My answer.', 30 * MIN)] })
+  const r = sender(d)
+  await expect(r.reply('A second full answer.')).rejects.toThrow(
+    "This is Vera's topic and you have had your one answer here, so nothing was sent. Post it in your own topic (Grady, message_thread_id 1656) and leave one line with the link here, or ask Vera to welcome you. Sending the same thing again will be held again.",
+  )
+  expect(r.sent).toEqual([])
+  // An agent that has not posted there is not told that it has.
+  expect((await checkReply(deps(), post())).held).toStartWith("This is Vera's topic and neither Monty nor Vera has asked you in here in the last 24 hours, so nothing was sent.")
+})
+
+test('one answer: the same text sent twice is held twice', async () => {
+  const d = deps({ log: [his(900, 'Grady look', HOUR), bots('Grady', 901, 'My answer.', 30 * MIN)] })
+  const r = sender(d)
+  await expect(r.reply('Again.')).rejects.toThrow('Vera\'s topic')
+  await expect(r.reply('Again.')).rejects.toThrow('Vera\'s topic')
+  expect(r.sent).toEqual([])
+  expect(d.holds.length).toBe(2)
+})
+
+test('one answer: every hold is one line in the post log: time, agent, topic, owner, what failed, and at most 80 characters', async () => {
+  const d = deps({ log: [his(900, 'Grady look', HOUR), bots('Grady', 901, 'My answer.', 30 * MIN)], until: NOW - 1 })
+  await checkReply(d, post(`${'👍'.repeat(100)}`))
+  expect(d.holds).toEqual([{
+    ts: ago(0), dir: 'held', type: 'hold', chat_id: GROUP, thread_id: VERAS, agent: 'Grady', owner: 'Vera',
+    failed: {
+      2: 'not two lines with a link to another topic',
+      3: 'Monty asked: only before its last full post',
+      4: 'Vera named it: not in 24 hours',
+      5: 'the welcome is over',
+    },
+    text: '👍'.repeat(80),
+  }])
+  // A log that throws changes nothing.
+  expect((await checkReply(deps({ tee: () => { throw new Error('disk full') } }), post())).why).toBe('held')
+})
+
+test('one answer: the topic to post in is the one with the agent\'s name, else the one it owns that begins with it', () => {
+  if (!OWNERS.ok) throw new Error('owners')
+  expect(ownTopic(OWNERS.record, 'Grady')).toEqual({ name: 'Grady', thread: '1656' })
+  expect(ownTopic(OWNERS.record, 'Maya')).toEqual({ name: 'Maya R&D', thread: '39' })
+  expect(ownTopic(OWNERS.record, 'Brody')).toBeUndefined()
+  expect(heldText('Vera', undefined, true)).toContain('Post it in your own topic and leave one line')
+})
+
+// --- the one post, and the next --------------------------------------------------------
+
+test("one answer: the one post carries one line, and it stands in place of the unheard note and the owner note", async () => {
+  // This bot has no access to the topic, so without the line it would be told it cannot hear him there.
+  const r = sender(deps({ log: [his(900, 'Grady look', HOUR)] }))
+  expect(await r.reply('My answer.')).toBe("sent (id: 20000)\nThis is your one post in Vera's topic; the next goes in your own topic (Grady, message_thread_id 1656), so say so there with the link.")
+  expect(r.sent).toEqual(['My answer.'])
+})
+
+test('one answer: two sends seconds apart, the first on his ask: the second is held though the log does not hold the first yet', async () => {
+  const r = sender(deps({ log: [his(900, 'Grady look', HOUR)] }))
+  expect(await r.reply('My answer.')).toStartWith('sent (id: 20000)')
+  await expect(r.reply('And another thing.')).rejects.toThrow('you have had your one answer here')
+  expect(r.sent).toEqual(['My answer.'])
+})
+
+test('one answer: two sends at once cannot both take the one post, and a post that never went out does not spend it', async () => {
+  const slow = sender(deps({ log: [his(900, 'Grady look', HOUR)] }), { slow: true })
+  const both = await Promise.allSettled([slow.reply('First.'), slow.reply('Second.')])
+  expect(both.map(r => r.status)).toEqual(['fulfilled', 'rejected'])
+  expect(slow.sent).toEqual(['First.'])
+  let failing = true
+  const r = sender(deps({ log: [his(900, 'Grady look', HOUR)] }), { fail: () => failing })
+  await expect(r.reply('My answer.')).rejects.toThrow('Bad Gateway')
+  failing = false
+  expect(await r.reply('My answer.')).toStartWith('sent (id: 20000)')
+})
+
+test('one answer: a reply in parts is one post, and his ask after it by message id is a new ask', async () => {
+  const log = [his(900, 'Grady look', HOUR)]
+  const d = deps({ recent: async () => log })
+  const r = sender(d)
+  expect(await r.reply('a'.repeat(9000))).toMatch(/^sent 3 parts \(ids: 20000, 20001, 20002\)\nThis is your one post/)
+  await expect(r.reply('More.')).rejects.toThrow('one answer')
+  log.push(his(20_001, 'Grady, one more?', 0))
+  await expect(r.reply('More.')).rejects.toThrow('one answer')
+  log.push(his(20_003, 'Grady, one more?', 0))
+  expect(await r.reply('More.')).toStartWith('sent (id: 20003)')
+})
+
+test('one answer: a full post in one topic spends nothing in another', async () => {
+  const d = deps({ log: [his(900, 'Grady look', HOUR), his(905, 'Grady look', HOUR, { thread_id: 39 })] })
+  const r = sender(d)
+  await r.reply('In Vera\'s.')
+  expect(await r.reply('In Maya\'s.', { message_thread_id: 39 })).toContain("your one post in Maya's topic")
+})
+
+// --- when it cannot tell, the reply goes out -------------------------------------------
+
+test('one answer: owners unreadable, logs unreadable, welcome unreadable, and a throw anywhere: each goes out with one line on stderr', async () => {
+  const cases: Array<[Over, string]> = [
+    [{ readOwners: async (): Promise<OwnersRead> => ({ ok: false, why: 'timed out' }) }, 'the topic owners record could not be read: timed out'],
+    [{ recent: async () => undefined }, 'the post logs could not be read'],
+    [{ welcome: async (): Promise<WelcomeRead> => ({ ok: false, why: 'no home at /x' }) }, "Vera's welcome record could not be read: no home at /x"],
+    [{ bot: () => '' }, 'does not know its own username'],
+    [{ readOwners: async () => { throw new Error('owners broke') } }, 'owners broke'],
+    [{ recent: async () => { throw new Error('logs broke') } }, 'logs broke'],
+    [{ welcome: async () => { throw new Error('welcome broke') } }, 'welcome broke'],
+    [{ access: () => { throw new Error('access broke') } }, 'access broke'],
+    [{ log: [his(900, 'x', MIN)], roster: () => { throw new Error('roster broke') } }, 'roster broke'],
+  ]
+  for (const [over, said] of cases) {
+    const d = deps(over)
+    const r = sender({ ...d, access: over.access ?? d.access })
+    // The notes read the access too; that failure is theirs and is said by them.
+    expect((await r.reply('The answer.')).split('\n')[0]).toBe('sent (id: 20000)')
+    expect(r.sent).toEqual(['The answer.'])
+    expect(d.errs.length).toBe(1)
+    expect(d.errs[0]).toStartWith('telegram channel: the one-answer check could not tell, so the reply goes out: ')
+    expect(d.errs[0]).toContain(said)
+    expect(d.holds).toEqual([])
+  }
+})
+
+test('one answer: a reader that hangs is not waited for past the bound, owners and logs together, and the reply goes out', async () => {
+  const never = () => new Promise<never>(() => {})
+  for (const over of [{ readOwners: never }, { recent: never }, { welcome: never }] as Over[]) {
+    const d = deps({ ...over, timeoutMs: 120 })
+    const started = Date.now()
+    expect((await sender(d).reply('The answer.')).split('\n')[0]).toBe('sent (id: 20000)')
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(d.errs.length).toBe(1)
+    expect(d.errs[0]).toContain('in 120ms')
+  }
+  // One bound for the whole check: a slow owners read leaves the logs only what is left of it.
+  const slow = deps({ readOwners: async () => { await Bun.sleep(100); return OWNERS }, recent: async () => { await Bun.sleep(100); return [] }, timeoutMs: 150 })
+  expect((await checkReply(slow, post())).why).toBe('unknown')
+})
+
+test('one answer: a check that throws holds nothing', async () => {
+  const sent: string[] = []
+  const real = process.stderr.write
+  let err = ''
+  process.stderr.write = ((s: string | Uint8Array) => { err += String(s); return true }) as typeof process.stderr.write
+  try {
+    await runReply({
+      api: { async sendMessage(_c: string, t: string) { sent.push(t); return { message_id: 1, text: t } }, async sendPhoto() { return { message_id: 1 } }, async sendDocument() { return { message_id: 1 } } },
+      loadAccess: () => ({}), assertAllowedChat: () => {}, assertSendable: () => {}, stopTyping: () => {},
+      check: async () => { throw new Error('the check broke') },
+    }, { chat_id: GROUP, text: 'The answer.' })
+  } finally { process.stderr.write = real }
+  expect(sent).toEqual(['The answer.'])
+  expect(err).toBe('telegram channel: the one-answer check failed, so the reply goes out: Error: the check broke\n')
+})
+
+test('one answer: a full post that went out untold spends the one post like any other', async () => {
+  let readable = false
+  const d = deps({ recent: async () => (readable ? [his(900, 'Grady look', HOUR)] : undefined) })
+  const r = sender(d)
+  await r.reply('The answer.')
+  readable = true
+  await expect(r.reply('More.')).rejects.toThrow('one answer')
+})
+
+// --- the readers -----------------------------------------------------------------------
+
+test("post reader: every topic's last 24 hours from the fleet's one reader, bounded, and never a partial list", async () => {
+  const calls: Array<{ argv: string[]; timeoutMs: number }> = []
+  const run = (rc: number, truncated = false) => async (argv: string[], timeoutMs: number) => {
+    calls.push({ argv, timeoutMs })
+    return { rc, stdout: `${JSON.stringify(his(900, 'x', MIN))}\n${JSON.stringify(reaction(5, MIN))}\n`, stderr: '', truncated }
+  }
+  expect((await recentPostsReader({ run: run(0), bin: '/x/tail-fleet-posts', now: () => NOW })())!.length).toBe(2)
+  // No --thread: a reaction's line names no topic, and would be left out.
+  expect(calls[0]).toEqual({ argv: ['/x/tail-fleet-posts', '--json', '--since', new Date(NOW - RECENT_MS).toISOString()], timeoutMs: ACCESS_TIMEOUT_MS })
+  expect(await recentPostsReader({ run: run(3) })()).toBeUndefined()
+  expect(await recentPostsReader({ run: run(124) })()).toBeUndefined()
+  expect(await recentPostsReader({ run: run(0, true) })()).toBeUndefined()
+})
+
+test("welcome reader: the owner's own record, for this agent and this topic; no record is no welcome, and a home that is not there is unreadable", async () => {
+  const home = mkdtempSync(join(tmpdir(), 'welcome-'))
+  const read = (homes: Record<string, string | undefined> = { VERA_HOME: home }) => welcomeReader({ run: spawnOutput, homes })('Vera', VERAS, 'Grady')
+  expect(await read()).toEqual({ ok: true })
+  mkdirSync(join(home, 'state'))
+  const write = (s: unknown) => writeFileSync(join(home, 'state', 'topic-welcomes.json'), typeof s === 'string' ? s : JSON.stringify(s))
+  const w = (agent: string, topic: string, until: string) => ({ agent, topic, until })
+  write({ welcomes: [w('Page', '1660', ago(-HOUR)), w('Grady', '519', ago(-HOUR))] })
+  expect(await read()).toEqual({ ok: true })
+  write({ welcomes: [w('Grady', '1660', ago(-HOUR)), w('Grady', '1660', ago(HOUR))] })
+  expect(await read()).toEqual({ ok: true, until: NOW + HOUR })
+  for (const bad of ['not json', { rows: [] }, 'null', { welcomes: [w('Grady', '1660', 'soon')] }]) {
+    write(bad)
+    expect((await read()).ok).toBe(false)
+  }
+  expect(await read({ VERA_HOME: join(home, 'gone') })).toEqual({ ok: false, why: `read exited 1: no home at ${join(home, 'gone')}` })
+  expect(await read({})).toEqual({ ok: false, why: "Vera's home is not known here" })
+  expect(await welcomeReader({ run: async () => ({ rc: 124, stdout: '', stderr: '', truncated: false }), homes: { VERA_HOME: home } })('Vera', VERAS, 'Grady')).toEqual({ ok: false, why: 'timed out' })
+})
+
+test('own-sent: a message keeps its topic, from the seed and from each line, and an edit that names none does not lose it', () => {
+  const own = new OwnSent()
+  const line = (message_id: number, thread_id: number | null, edit = false) => JSON.stringify({ ts: new Date().toISOString(), dir: 'out', chat_id: GROUP, message_id, thread_id, edit, bot: 'MK_GradyBot' })
+  own.seed({ dir: '/x', bot: 'MK_GradyBot', stderr: () => {}, read: f => { if (f.endsWith('.1')) throw Object.assign(new Error('none'), { code: 'ENOENT' }); return [line(1, 1660), line(2, null)].join('\n') } })
+  own.wrap(() => {})({ dir: 'out', chat_id: GROUP, message_id: 3, thread_id: 39 })
+  own.wrap(() => {})({ dir: 'out', chat_id: GROUP, message_id: 3, thread_id: null, edit: true })
+  expect([1, 2, 3, 4].map(id => own.threadOf(GROUP, id))).toEqual([1660, undefined, 39, undefined])
+})
+
+// --- the replay ------------------------------------------------------------------------
+
+type Event = { id?: number; at: string; thread: number; by?: string; reply_to?: number; edit?: boolean; names?: string[]; everyone?: boolean; short?: boolean; replayed?: boolean; tap_on?: number; reaction_to?: number; action?: string; reacted_at?: string }
+
+/** A fixture event as the log line it came from, with its facts written back as the least text that has them. */
+function lineOf(e: Event): LogRecord {
+  if (e.tap_on !== undefined) return { ts: e.at, dir: 'in', type: 'tap', chat_id: GROUP, thread_id: e.thread, tap_on: e.tap_on, user_id: MONTY }
+  if (e.reaction_to !== undefined) return { ts: e.at, dir: 'in', type: 'reaction', chat_id: GROUP, reaction_to: e.reaction_to, action: e.action, user_id: MONTY, reacted_at: e.reacted_at }
+  const text = [e.everyone ? '@everyone' : '', ...(e.names ?? []).map(n => `@MK_${n}Bot`), e.short ? 'https://t.me/c/4286764447/1/2' : 'x'].filter(Boolean).join(' ')
+  return {
+    ts: e.at, dir: e.by === 'Monty' ? 'in' : 'out', chat_id: GROUP, thread_id: e.thread, message_id: e.id, reply_to: e.reply_to ?? null, edit: e.edit ?? false, text,
+    ...(e.by === 'Monty' ? { from_id: MONTY, from_is_bot: false } : { bot: `MK_${e.by}Bot` }),
+  }
+}
+
+test('one answer, the replay: five days of real posts into another agent\'s topic, each held or let through as the rules say', () => {
+  const owners = replay.owners as Record<string, string>
+  const events = replay.events as Event[]
+  const got: Record<string, number[]> = { pointer: [], asked: [], held: [] }
+  for (const e of events) {
+    if (!e.replayed || !e.by) continue
+    // As the check would have read the logs just before this post went out.
+    const now = Date.parse(e.at) - 1
+    const records = events.filter(x => Date.parse(x.at) <= now).map(lineOf)
+    const d = deps({ agent: e.by, bot: () => `MK_${e.by}Bot`, ownMessage: () => false, ownThread: () => undefined })
+    const a = askedIn(d, post('x', e.thread), owners[String(e.thread)], records, now)
+    got[e.short ? 'pointer' : a.monty === 'since' || a.owner === 'since' ? 'asked' : 'held'].push(e.id!)
+  }
+  // Every member. 12978 is held here and was expected through in the brief: in
+  // the 24 hours before it nobody named, tagged or answered Grady in Now Playing.
+  // 12979 (Page, Now Playing) and 12988 (Grady, Maya R&D) are held and are in neither of its lists.
+  expect(got).toEqual({
+    pointer: [11952, 12472, 12496, 12658, 12815, 13067],
+    asked: [12187, 12191, 12269, 12322, 12459, 12463, 12466, 12668, 12805, 12819, 12834, 12977, 12982],
+    held: [12300, 12644, 12806, 12820, 12823, 12837, 12959, 12972, 12978, 12979, 12988, 13032],
+  })
+})
+
+test('one answer, the replay fixture holds no text of anybody\'s', () => {
+  const keys = new Set((replay.events as object[]).flatMap(e => Object.keys(e)))
+  expect([...keys].sort()).toEqual(['action', 'at', 'by', 'edit', 'everyone', 'id', 'names', 'reacted_at', 'reaction_to', 'replayed', 'reply_to', 'short', 'tap_on', 'thread'].filter(k => keys.has(k)))
+})

@@ -148,7 +148,7 @@ export function accessReader(deps: { run: OutputRunner; path: string; timeoutMs?
 export const veraAccessReader = accessReader
 
 /** One read out at a time: a read asked for while one is out shares it and its answer. */
-function oneAtATime<T>(readOnce: () => Promise<T>): () => Promise<T> {
+export function oneAtATime<T>(readOnce: () => Promise<T>): () => Promise<T> {
   let inFlight: Promise<T> | undefined
   return (): Promise<T> => {
     if (!inFlight) inFlight = readOnce().finally(() => { inFlight = undefined })
@@ -179,7 +179,7 @@ function defaultReadAccess(): (agent: string) => Promise<AccessRead> {
 }
 
 /** The owners record: the forum it describes and each listed topic's owner, by thread key. */
-export type Owners = { chat_id: string; owners: Record<string, string> }
+export type Owners = { chat_id: string; owners: Record<string, string>; /** Each listed topic's name, by thread key. */ names?: Record<string, string> }
 export type OwnersRead = { ok: true; record: Owners } | { ok: false; why: string }
 export const NO_OWNERS: Owners = { chat_id: '', owners: {} }
 
@@ -208,13 +208,15 @@ export function parseOwners(text: string): OwnersRead {
   if (typeof chat_id !== 'string' || !chat_id) return { ok: false, why: 'it has no chat_id' }
   if (topics === null || typeof topics !== 'object' || Array.isArray(topics)) return { ok: false, why: 'its topics is not an object' }
   const owners: Record<string, string> = {}
+  const names: Record<string, string> = {}
   for (const [thread, row] of Object.entries(topics as Record<string, unknown>)) {
-    const owner = (row as { owner?: unknown } | null)?.owner
+    const { owner, name } = (row ?? {}) as { owner?: unknown; name?: unknown }
+    if (typeof name === 'string' && name) names[thread] = name
     if (owner === undefined || owner === null || owner === '') continue
     if (typeof owner !== 'string') return { ok: false, why: `topic ${thread}'s owner is not a name` }
     owners[thread] = owner
   }
-  return { ok: true, record: { chat_id, owners } }
+  return { ok: true, record: { chat_id, owners, names } }
 }
 
 /**

@@ -6,8 +6,8 @@
  * parts B, C and D. Monty's rules for the gate: FLEET 9648 msg 11743 and 39
  * msg 11705 (2026-12-17).
  *
- * A NOTE IS TEXT THE AGENT READS AND NOTHING ELSE. No post is refused,
- * changed, delayed or added to: the notes are asked for after the whole reply
+ * A NOTE IS TEXT THE AGENT READS AND NOTHING ELSE. No note refuses, changes,
+ * delays or adds to a post: the notes are asked for after the whole reply
  * has gone out (outbound.ts, notesFor), which waits a bounded time and falls
  * back to the plain result on any failure. Never for a private chat.
  *
@@ -17,28 +17,12 @@
  * topic is its own access, decided by the function its gate uses (botOpen,
  * responder.ts, over requireMentionFor). There is no second rule here.
  *
- * THIS IS ANOTHER AGENT'S TOPIC (part C). His words, 39 msg 11705: "this is
- * your channel if other agents pipe up or try to do work here you should
- * politely ask them not to do it in your space and to take it to another
- * appropriate channel, unless you or I summoned them". Which topic is whose
- * is the fleet's record, agents/topics/owners.json, read by the responder's
- * own bounded reader (ownersReader, ownerOf). A reply into a topic the record
- * gives to another agent says whose it is, unless one of his three outs holds
- * (9648 msg 11743, rule 2; rule 3 makes the third the whole of Page's):
- *   - Monty's newest post in the topic within 24 hours tags this agent, names
- *     it or replies to it;
- *   - the owner's newest post there within 24 hours does;
- *   - the reply is at most two lines and carries a link to another topic.
- * A record that cannot be read adds no note, and one line on stderr.
- *
- * WHO POSTED IN THE TOPIC is read from the post logs by the one reader there
- * is, `tail-fleet-posts --json` (peer-posts.ts, "ONE READER"), bounded like
- * the owners read. A log line holds a post's text and the id it replies to,
- * and no entities, so a tag is read from the text by taggedAgents, the
- * responder's own test, and a reply counts when it replies to one of this
- * bot's own messages. When the posts cannot be read nothing shows that this
- * agent was asked in, so the note is given: it is worded for that ("Stay only
- * if ...").
+ * THIS IS ANOTHER AGENT'S TOPIC (part C). Whose topic a reply goes into, and
+ * whether this agent may post there, is decided before the post goes out, by
+ * one-answer.ts, which can hold it. What it found is handed here. The one post
+ * it lets an agent make in another agent's topic carries its line, and that
+ * line stands in place of every other note. The owner note is left for the
+ * reply it let go because it could not tell.
  *
  * START WITH YOUR NAME (part D). His rule 4, 9648 msg 11743: "When agents post
  * in any channel that has multiple agents interacting it's great as a rule to
@@ -53,13 +37,12 @@
 
 import type { GateMessage, GroupPolicy } from './group-gate.ts'
 import type { OutputRunner } from './invite-excuse.ts'
+import type { ReplyCheck } from './one-answer.ts'
+import type { NotePost } from './outbound.ts'
 import { parsePeerRecords, PEER_READ_MAX_CHARS, TAIL_FLEET_POSTS_BIN } from './peer-posts.ts'
 import { isGroupChatId } from './post-log.ts'
-import { ACCESS_TIMEOUT_MS, botOpen, ownerOf, taggedAgents, type OwnersRead } from './responder.ts'
+import { ACCESS_TIMEOUT_MS, botOpen, taggedAgents } from './responder.ts'
 import { botAgent } from './tag-relay.ts'
-
-/** A reply that went out whole: where, and the text the agent wrote. */
-export type NotePost = { chat_id: string; thread_id: number | undefined; text: string }
 
 export type NoteDeps = {
   /** This bot's own access, as its gate loads it: Monty's ids and the groups. */
@@ -69,8 +52,6 @@ export type NoteDeps = {
   /** This bridge's agent, and its bot's username once known. */
   agent: string
   bot: () => string
-  /** The topic owners record, read now (responder.ts, ownersReader). */
-  readOwners: () => Promise<OwnersRead>
   /** The roster, or undefined when it could not be read. */
   roster: () => string[] | undefined
   /** The last 24 hours of post-log records for one topic, every bot's, or undefined when they could not be read. */
@@ -123,27 +104,15 @@ export function topicPostsReader(deps: { run: OutputRunner; bin?: string; timeou
   }
 }
 
-const inTopic = (e: LogRecord, chat_id: string, thread_id: number | undefined): boolean =>
+export const inTopic = (e: LogRecord, chat_id: string, thread_id: number | undefined): boolean =>
   String(e.chat_id) === chat_id && (e.thread_id ?? undefined) === thread_id
 
 /** A post, in or out: not a tap or a reaction row, which name no message of their own. */
-const isPost = (e: LogRecord): e is LogRecord & { message_id: number } =>
+export const isPost = (e: LogRecord): e is LogRecord & { message_id: number } =>
   typeof e.message_id === 'number' && (e.type === undefined || e.type === 'message')
 
-/** The newest post among `records`, as its latest line has it (an edit is the same post, later). */
-function newest(records: LogRecord[]): LogRecord | undefined {
-  let best: LogRecord | undefined
-  for (const e of records) {
-    if (!isPost(e)) continue
-    const b = best as (LogRecord & { message_id: number }) | undefined
-    if (!b || e.message_id > b.message_id || (e.message_id === b.message_id && String(e.ts ?? '') >= String(b.ts ?? ''))) best = e
-  }
-  return best
-}
-
 /** Does this logged post tag this agent, name it, or reply to one of its messages? Read as the responder reads a post. */
-export function summons(deps: NoteDeps, post: NotePost, e: LogRecord | undefined): boolean {
-  if (!e) return false
+export function summons(deps: Pick<NoteDeps, 'bot' | 'ownMessage' | 'roster' | 'agent'>, post: NotePost, e: LogRecord): boolean {
   const text = typeof e.text === 'string' ? e.text : ''
   // The log keeps no entities: an @username in the text is the mention it was.
   const entities = [...text.matchAll(/@[A-Za-z0-9_]+/g)].map(m => ({ type: 'mention', offset: m.index!, length: m[0].length }))
@@ -179,46 +148,29 @@ export function pointsElsewhere(post: NotePost): boolean {
 }
 
 /**
- * The notes for one reply, in order. A reader that throws is not caught here:
+ * The notes for one reply, in order, given what the check found before it was
+ * sent (one-answer.ts). With no check, only the unheard note. A reader that throws is not caught here:
  * the caller (notesFor) then leaves the plain result, as the brief has it.
  */
-export async function replyNotes(deps: NoteDeps, post: NotePost): Promise<string[]> {
+export async function replyNotes(deps: NoteDeps, post: NotePost, check?: ReplyCheck): Promise<string[]> {
   if (!isGroupChatId(post.chat_id)) return []
+  // The agent's one post in another agent's topic carries that line and no other.
+  if (check?.line) return [check.line]
   const notes: string[] = []
   const stderr = deps.stderr ?? ((l: string) => { process.stderr.write(l) })
-  const now = (deps.now ?? Date.now)()
   if (!hearsUntagged(deps, post)) notes.push(UNHEARD_NOTE)
 
-  // Whose topic this is. An agent with no verified name cannot be told apart from the owner.
-  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(deps.agent)) return notes
-  const owners = await deps.readOwners()
-  if (!owners.ok) {
-    stderr(`telegram channel: no note on whose topic a reply went to: the topic owners record could not be read: ${owners.why}\n`)
-    return notes
-  }
-  const owner = ownerOf(owners.record, post.chat_id, post.thread_id)
-
-  // The topic's last day, read at most once, and only when a note turns on it.
-  let read: Promise<LogRecord[] | undefined> | undefined
-  const recent = async (): Promise<LogRecord[] | undefined> => {
-    read ??= deps.posts(post.chat_id, post.thread_id)
-    const all = await read
-    return all?.filter(e => inTopic(e, post.chat_id, post.thread_id) && now - Date.parse(String(e.ts)) <= RECENT_MS)
-  }
-
-  if (owner && owner !== deps.agent && !pointsElsewhere(post)) {
-    const posts = await recent()
-    if (!posts) stderr('telegram channel: the post logs could not be read, so nothing shows whether this agent was asked into the topic\n')
-    const allow = deps.access().allowFrom
-    const his = newest((posts ?? []).filter(e => e.dir === 'in' && e.from_is_bot !== true && typeof e.from_id === 'string' && allow.includes(e.from_id)))
-    const theirs = newest((posts ?? []).filter(e => e.dir === 'out' && typeof e.bot === 'string' && botAgent(e.bot) === owner))
-    if (!summons(deps, post, his) && !summons(deps, post, theirs)) notes.push(ownerNote(owner))
-  }
+  // Whose topic this is, as the check read it before the post went out. An
+  // agent with no verified name cannot be told apart from the owner.
+  if (!check || !/^[A-Za-z][A-Za-z0-9]*$/.test(deps.agent)) return notes
+  if (check.why === 'unknown' && check.owner) notes.push(ownerNote(check.owner))
 
   // A topic with no owner where another agent's bot has posted in the last day.
-  if (!owner && !startsWithName(post.text, deps.agent)) {
+  if (check.why === 'open' && !check.owner && !startsWithName(post.text, deps.agent)) {
+    const now = (deps.now ?? Date.now)()
     const mine = deps.bot().toLowerCase()
-    const posts = mine ? await recent() : []
+    const all = mine ? await deps.posts(post.chat_id, post.thread_id) : []
+    const posts = all?.filter(e => inTopic(e, post.chat_id, post.thread_id) && now - Date.parse(String(e.ts)) <= RECENT_MS)
     if (!posts) stderr('telegram channel: the post logs could not be read, so nothing shows whether several agents talk in the topic\n')
     const another = (posts ?? []).some(e => e.dir === 'out' && isPost(e) && typeof e.bot === 'string' && botAgent(e.bot) !== undefined && e.bot.toLowerCase() !== mine)
     if (another) notes.push(nameNote(deps.agent))
