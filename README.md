@@ -99,11 +99,13 @@ An edit keeps the buttons. Telegram removes the keyboard of a message edited wit
 
 **One answer in another agent's topic** (`one-answer.ts`). Before a `reply` is sent into a topic that the owners record (`agents/topics/owners.json` in the agents repo) gives to another agent, the bridge checks it, and it can hold it: nothing is sent, and the tool returns an error that names the owner, the agent's own topic and the welcome. A topic with no owner on record is open to everyone. The reply goes through when any one of these holds:
 
-1. the topic has no owner, or this agent owns it;
+1. the topic has no owner, this agent owns it, or its row in the owners record has `"open_to_all": true` (the check then treats it as having no owner; the responder still reads its owner);
 2. it is at most two lines with a link to another topic (`https://t.me/c/<chat>/<topic>/<message>`), and carries no file;
-3. since this agent's last full post there, and within 24 hours, Monty tagged it, named it, called `@everyone`, replied to one of its messages, tapped a button on one, or reacted to one;
+3. since this agent's last full post there, and within 24 hours, Monty tagged it, named it, called `@everyone`, replied to one of its messages, tapped a button on one, or reacted to one; or, in any topic of the group, asked it in a post that names this topic (below);
 4. since that post, and within 24 hours, the owner's agent named it there;
 5. the owner has welcomed it there: `welcome-agent-to-topic` in monty-ops, for at most 168 hours.
+
+A post in another topic names this one by its full name, when that is more than one word ("Maya R&D"), or by its name, or what is left of it after its owner's ("R&D"), followed by `channel`, `topic` or `chat` ("Vera's channel"), in any case. A one-word name alone never does. Such a post asks the agent by a tag, a reply, `@everyone`, or its name in its own case or all capitals; the name counts there even beside another capitalized word ("Get Taiichi").
 
 A full post is one rule 2 would not have passed, in however many parts; an edit is none, and neither is a line the bridge wrote itself (`by_bridge` in the post log). There is no override, and sending a held reply again is held again. The post that rule 3 or 4 lets through carries one line, that it is the one post and where the next goes. When the check cannot tell (a record or the post logs unreadable, cut, or not read within two seconds, or anything throwing), the reply goes out and one line goes to stderr. A reply into another agent's topic waits for one read of both hosts' post logs; one into a topic with no owner does not. `tail-fleet-posts --holds` lists what was held, on both hosts.
 

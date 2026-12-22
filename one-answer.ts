@@ -1,7 +1,9 @@
 /**
  * One answer in another agent's topic, then the work moves.
  *
- * Brief: agents/Grady/design/BRIEF-one-answer-in-another-agents-topic-2026-12-22.
+ * Briefs: agents/Grady/design/BRIEF-one-answer-in-another-agents-topic-2026-12-22,
+ * and BRIEF-one-answer-two-more-ways-in-2026-12-22 (an order given in another
+ * topic, and a topic open to all).
  * Monty's rules: FLEET 9648 msg 11743 (2026-12-17); his ask, 1656 msg 13076.
  *
  * WHY. He asks wherever he is, the agent answers there, and nothing moved the
@@ -11,12 +13,14 @@
  * THIS RUNS BEFORE ANYTHING IS SENT AND CAN REFUSE (outbound.ts, runReply). It
  * covers a reply into a topic agents/topics/owners.json gives to another
  * agent. The reply goes through when any one of these holds, in this order:
- *   1. the topic has no owner on record, or this agent owns it;
+ *   1. the topic has no owner on record, is open to all on record, or is this agent's;
  *   2. it is at most two lines with a link to another topic (pointsElsewhere),
  *      and carries no file;
  *   3. Monty asked this agent here since its last full post in the topic,
  *      within 24 hours: tagged it (his @everyone tags all), named it, replied
- *      to one of its messages, tapped a button on one, or reacted to one;
+ *      to one of its messages, tapped a button on one, or reacted to one; or,
+ *      in any topic of the group, tagged, named or replied to it, or called
+ *      everyone, in a post that names this topic (namesTopic, namesAgent);
  *   4. the owner's agent named this agent there since that post, within 24 hours;
  *   5. the owner has welcomed this agent there, unexpired (welcome-agent-to-topic).
  * Otherwise nothing is sent, and the tool's error says where the post goes.
@@ -53,13 +57,14 @@
  * Kept out of server.ts because importing server.ts starts the bot.
  */
 
+import { threadKey } from './group-gate.ts'
 import { EVERYONE_RE } from './inbound-gate.ts'
 import type { OutputRunner } from './invite-excuse.ts'
 import type { NotePost } from './outbound.ts'
 import { parsePeerRecords, PEER_READ_MAX_CHARS, TAIL_FLEET_POSTS_BIN, topicKey } from './peer-posts.ts'
 import { isGroupChatId, safeTee, type Tee } from './post-log.ts'
 import { inTopic, isPost, pointsElsewhere, RECENT_MS, summons, type LogRecord, type NoteDeps } from './post-notes.ts'
-import { ACCESS_TIMEOUT_MS, oneAtATime, ownerOf, type Owners, type OwnersRead } from './responder.ts'
+import { ACCESS_TIMEOUT_MS, oneAtATime, openToAll, ownerOf, type Owners, type OwnersRead } from './responder.ts'
 import { botAgent } from './tag-relay.ts'
 
 /** One full post of this agent's. No id: it was let through and is still on its way out. */
@@ -117,6 +122,34 @@ export type ReplyCheck = {
   line?: string
   /** Told the ids that were delivered, once the send is over. */
   done?: (ids: number[]) => void
+}
+
+const escaped = (words: string): string => words.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+
+/**
+ * Does this text name the topic? By its full name, when that is more than one
+ * word ("Maya R&D"); or by its name, or what is left of it after its owner's
+ * ("R&D"), with "channel", "topic" or "chat" after it ("Vera's channel"). A
+ * one-word name alone never does: "Today" and "Page" are words he uses.
+ */
+export function namesTopic(text: string, name: string, owner: string): boolean {
+  const said = (words: string, after = '') =>
+    new RegExp(`(?<![\\p{L}\\p{N}_])${escaped(words)}${after}(?![\\p{L}\\p{N}_])`, 'iu').test(text)
+  if (/\s/.test(name.trim()) && said(name)) return true
+  const names = name.startsWith(`${owner} `) ? [name, name.slice(owner.length)] : [name]
+  return names.some(n => n.trim() !== '' && said(n, "(?:['’]s?)?\\s+(?:channel|topic|chat)"))
+}
+
+/**
+ * Does a post that names the topic name this agent? As a whole word, in the
+ * name's own case or in all capitals ("TAKE THIS TO THE R&D CHANNEL GRADY"),
+ * and beside a capitalized word too ("Get Taiichi"), which the bridge's name
+ * rule (group-gate.ts) reads as a person's full name. Grady's ruling,
+ * 2026-12-22: the post must also name the topic and buys one post, so a wrong
+ * match costs little. For an order given in another topic only.
+ */
+export function namesAgent(text: string, agent: string): boolean {
+  return new RegExp(`(?<![\\w@])(?:${agent}|${agent.toUpperCase()})(?!\\w)`).test(text)
 }
 
 /** The agent's own topic: the one with its name, else one it owns whose name begins with it ("Maya R&D"). */
@@ -188,8 +221,8 @@ const afterAll = (e: Event, own: OwnPost[]): boolean =>
 /** Asked since the last full post, asked only before it, or not asked in 24 hours. */
 type Asked = 'since' | 'before' | 'no'
 
-/** What the records say of rules 3 and 4, for a reply by this agent now. */
-export function askedIn(deps: CheckDeps, post: NotePost, owner: string, records: LogRecord[], now: number): { posted: boolean; monty: Asked; owner: Asked } {
+/** What the records say of rules 3 and 4, for a reply by this agent now. `topic` is the topic's name on record. */
+export function askedIn(deps: CheckDeps, post: NotePost, owner: string, topic: string | undefined, records: LogRecord[], now: number): { posted: boolean; monty: Asked; owner: Asked } {
   const { chat_id, thread_id } = post
   const bot = deps.bot().toLowerCase()
   const monty = deps.access().allowFrom
@@ -209,6 +242,7 @@ export function askedIn(deps: CheckDeps, post: NotePost, owner: string, records:
   ]
 
   // Rule 3: his posts, his taps and his reactions, each to or on a message of this agent's.
+  // A post of his in another topic counts when it names this one: he sent the agent here.
   const asks: Event[] = []
   for (const e of recent) {
     if (e.dir !== 'in') continue
@@ -221,8 +255,11 @@ export function askedIn(deps: CheckDeps, post: NotePost, owner: string, records:
       // Telegram gives his reaction to the second. Its end is taken, so one in the same second as the post is after it.
       const reacted = Date.parse(String(e.reacted_at))
       asks.push({ at: Number.isFinite(reacted) ? reacted + 999 : at(e) })
-    } else if (isPost(e) && inTopic(e, chat_id, thread_id) && e.from_is_bot !== true && monty.includes(String(e.from_id))) {
-      if (EVERYONE_RE.test(String(e.text ?? '')) || summons(reads, post, e)) asks.push({ id: e.message_id, at: at(e) })
+    } else if (isPost(e) && e.from_is_bot !== true && monty.includes(String(e.from_id))) {
+      const text = String(e.text ?? '')
+      const elsewhere = !inTopic(e, chat_id, thread_id)
+      if (elsewhere && !(topic && namesTopic(text, topic, owner))) continue
+      if (EVERYONE_RE.test(text) || summons(reads, post, e) || (elsewhere && namesAgent(text, deps.agent))) asks.push({ id: e.message_id, at: at(e) })
     }
   }
 
@@ -263,6 +300,7 @@ export async function checkReply(deps: CheckDeps, post: NotePost): Promise<Reply
     const owners = await Promise.race([deps.readOwners(), late])
     if (owners === 'late') return unknown(`the topic owners record was not read in ${bound}ms`)
     if (!owners.ok) return unknown(`the topic owners record could not be read: ${owners.why}`)
+    if (openToAll(owners.record, chat_id, thread_id)) return { why: 'open' }
     owner = ownerOf(owners.record, chat_id, thread_id)
     if (!owner || owner === deps.agent) return { why: 'open', owner }
     if (pointer) return { why: 'pointer', owner }
@@ -277,7 +315,7 @@ export async function checkReply(deps: CheckDeps, post: NotePost): Promise<Reply
 
     // Nothing waits from here to the return, so two replies checked at once cannot both take the one post.
     const mine = ownTopic(owners.record, deps.agent)
-    const asked = askedIn(deps, post, owner, records ?? [], now)
+    const asked = askedIn(deps, post, owner, owners.record.names?.[threadKey(thread_id)], records ?? [], now)
     if (asked.monty === 'since' || asked.owner === 'since') {
       // For a welcomed agent the line would not be so: its next post may go here too.
       return { why: 'asked', owner, ...(welcomed ? {} : { line: firstPostLine(owner, mine) }), done: deps.own.take(chat_id, thread_id) }

@@ -11,13 +11,13 @@ import { test, expect } from 'bun:test'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { askedIn, checkReply, firstPostLine, heldText, OwnPosts, ownTopic, recentPostsReader, welcomeReader, type CheckDeps, type WelcomeRead } from './one-answer.ts'
+import { askedIn, checkReply, firstPostLine, heldText, namesAgent, namesTopic, OwnPosts, ownTopic, recentPostsReader, welcomeReader, type CheckDeps, type WelcomeRead } from './one-answer.ts'
 import { spawnOutput } from './invite-excuse.ts'
 import { runReply, type NotePost, type ReplyDeps } from './outbound.ts'
 import { OwnSent } from './own-sent.ts'
 import { outEntry } from './post-log.ts'
 import { RECENT_MS, replyNotes, type LogRecord } from './post-notes.ts'
-import { ACCESS_TIMEOUT_MS, parseOwners, type OwnersRead } from './responder.ts'
+import { ACCESS_TIMEOUT_MS, ownerOf, parseOwners, type OwnersRead } from './responder.ts'
 import replay from './one-answer.replay.json'
 
 const GROUP = '-1004286764447'
@@ -201,6 +201,128 @@ test("one answer: a short pointer, an edit and a line the bridge wrote are not t
   const e = { chat_id: GROUP, message_id: 1, text: 'x', edit: false }
   expect(outEntry({ ...e, by_bridge: true }).by_bridge).toBe(true)
   expect('by_bridge' in outEntry(e)).toBe(false)
+})
+
+// --- rule 3, an order given in another topic ---------------------------------------------
+
+/** His post in his music topic (532), sending somebody to Maya R&D (39). */
+const sent39 = (text: string, at = 10 * MIN, o: Record<string, unknown> = {}) => his(900, text, at, { thread_id: 532, ...o })
+const in39 = (log: LogRecord[], over: Over = {}) => why(log, over, post('The full answer.', 39))
+
+test('one answer, sent from another topic: his post there that asks this agent and names this topic buys one post, with the same line', async () => {
+  const c = await checkReply(deps({ log: [sent39('Grady, take it to the Maya R&D channel')] }), post('The full answer.', 39))
+  expect([c.why, c.line]).toEqual(['asked', firstPostLine('Maya', { name: 'Grady', thread: '1656' })])
+  // Named, tagged, replied to, or everyone, from a topic with no owner or from General.
+  expect(await in39([sent39('@MK_GradyBot take this to maya r&d')])).toBe('asked')
+  expect(await in39([sent39('take this to Maya R&D', 10 * MIN, { reply_to: 7001 })])).toBe('asked')
+  expect(await in39([sent39('@everyone this goes in Maya R&D')])).toBe('asked')
+  expect(await in39([sent39('Grady, use Maya R&D', 10 * MIN, { thread_id: 40 })])).toBe('asked')
+  expect(await in39([sent39('Grady, use Maya R&D', 10 * MIN, { thread_id: null })])).toBe('asked')
+  // It opens the topic it names and no other.
+  expect(await why([sent39('Grady, use Maya R&D')])).toBe('held')
+})
+
+test('one answer, sent from another topic: a post that names the topic and not this agent does not count, nor one that is not his', async () => {
+  expect(await in39([sent39('take it to the Maya R&D channel')])).toBe('held')
+  expect(await in39([sent39('Werner, take it to the Maya R&D channel')])).toBe('held')
+  expect(await in39([sent39('take it to the Maya R&D channel', 10 * MIN, { reply_to: 6999 })])).toBe('held')
+  expect(await in39([sent39('Grady, use Maya R&D', 10 * MIN, { from_id: '999' })])).toBe('held')
+  expect(await in39([sent39('Grady, use Maya R&D', 10 * MIN, { from_is_bot: true })])).toBe('held')
+  expect(await in39([sent39('Grady, use Maya R&D', 10 * MIN, { chat_id: '-100999' })])).toBe('held')
+})
+
+test('one answer, sent from another topic: a post that names this agent and not the topic does not count', async () => {
+  expect(await in39([sent39('Grady, look at this')])).toBe('held')
+  expect(await in39([sent39('Grady, use the Now Playing channel')])).toBe('held')
+  expect(await in39([sent39('Grady, ask Maya about R&D')])).toBe('held')
+})
+
+test('one answer, sent from another topic: the name in all capitals, or after a capitalized word, asks; lower case and part of a word do not', async () => {
+  expect(await in39([sent39('TAKE THIS TO THE R&D CHANNEL GRADY?????')])).toBe('asked')
+  expect(await in39([sent39('Get Grady on this in the Maya R&D channel')])).toBe('asked')
+  for (const t of ['grady, use Maya R&D', 'Gradys use Maya R&D', 'UPGRADY use Maya R&D', 'x@Grady.com, Maya R&D']) expect([t, await in39([sent39(t)])]).toEqual([t, 'held'])
+  expect(namesAgent('PAGE', 'Page')).toBe(true)
+  // In the topic itself the bridge's own name rule still decides.
+  expect(await in39([his(900, 'Patrick Grady wrote this', 10 * MIN, { thread_id: 39 })])).toBe('held')
+})
+
+test('one answer, sent from another topic: only since this agent\'s last full post in the topic, and within 24 hours', async () => {
+  const order = sent39('Grady, use Maya R&D', HOUR)
+  expect(await in39([order])).toBe('asked')
+  expect(await in39([order, bots('Grady', 901, 'My answer.', 30 * MIN, { thread_id: 39 })])).toBe('held')
+  // A full post in the topic he wrote in does not answer it.
+  expect(await in39([order, bots('Grady', 901, 'On it.', 30 * MIN, { thread_id: 532 })])).toBe('asked')
+  expect(await in39([sent39('Grady, use Maya R&D', 23 * HOUR)])).toBe('asked')
+  expect(await in39([sent39('Grady, use Maya R&D', 25 * HOUR)])).toBe('held')
+  // The post it buys is one post.
+  const r = sender(deps({ log: [order] }))
+  expect(await r.reply('My answer.', { message_thread_id: 39 })).toContain("your one post in Maya's topic")
+  await expect(r.reply('More.', { message_thread_id: 39 })).rejects.toThrow('you have had your one answer here')
+})
+
+test('names a topic: a name of more than one word by itself, whole and in any case', () => {
+  for (const t of ['take it to Maya R&D', 'MAYA R&D!', 'maya  r&d']) expect(namesTopic(t, 'Maya R&D', 'Maya')).toBe(true)
+  expect(namesTopic('that is personal finance', 'Personal Finance', 'Vera')).toBe(true)
+  expect(namesTopic('Now Playing, please', 'Now Playing', 'Maya')).toBe(true)
+  for (const t of ['Maya R&Ds', 'xMaya R&D', 'Maya RandD', 'Maya']) expect(namesTopic(t, 'Maya R&D', 'Maya')).toBe(false)
+})
+
+test('names a topic: a one-word name never by itself, only with channel, topic or chat after it', () => {
+  for (const [name, owner] of [['Today', 'Page'], ['Page', 'Page'], ['Attio', 'Brody'], ['Vera', 'Vera']]) {
+    for (const t of [name, `do it ${name}, please`, `${name}'s list`, `the channel ${name}`, `${name} channels`, `${name}channel`]) expect(namesTopic(t, name, owner)).toBe(false)
+    for (const t of [`the ${name} channel`, `${name} topic`, `in ${name.toLowerCase()} chat.`]) expect(namesTopic(t, name, owner)).toBe(true)
+  }
+})
+
+test('names a topic: a possessive before the word', () => {
+  for (const t of ["Vera's channel", 'Vera’s topic', "VERA'S CHAT"]) expect(namesTopic(t, 'Vera', 'Vera')).toBe(true)
+})
+
+test("names a topic: what is left of the name after its owner's, with the word after it and never without", () => {
+  expect(namesTopic('the R&D channel', 'Maya R&D', 'Maya')).toBe(true)
+  expect(namesTopic('TO THE R&D CHANNEL', 'Maya R&D', 'Maya')).toBe(true)
+  expect(namesTopic('Fleet R&D topic', 'Maya R&D', 'Maya')).toBe(true)
+  expect(namesTopic('more R&D please', 'Maya R&D', 'Maya')).toBe(false)
+  expect(namesTopic('the Finance channel', 'Personal Finance', 'Vera')).toBe(false)
+  expect(namesTopic('the  channel', 'Vera', 'Vera')).toBe(false)
+})
+
+test('one answer, sent from another topic: "Today" and "Page" alone open neither topic, and the word after opens it', async () => {
+  const owners = parseOwners(JSON.stringify({ chat_id: GROUP, topics: { '9796': { name: 'Today', owner: 'Page' }, '503': { name: 'Page', owner: 'Page' } } }))
+  const go = (text: string, thread: number) => why([sent39(text)], { readOwners: async () => owners }, post('The full answer.', thread))
+  expect(await go('Grady, finish it Today', 9796)).toBe('held')
+  expect(await go('Grady and Page, look', 503)).toBe('held')
+  expect(await go('Grady, put it in the Today topic', 9796)).toBe('asked')
+  expect(await go("Grady, put it in Page's channel", 503)).toBe('asked')
+})
+
+// --- a topic open to every agent -----------------------------------------------------------
+
+const openRecord = (open_to_all: unknown) => parseOwners(JSON.stringify({ chat_id: GROUP, topics: {
+  '1879': { name: 'Alerts resolution', owner: 'Grady', ...(open_to_all === undefined ? {} : { open_to_all }) }, '1660': { name: 'Vera', owner: 'Vera' },
+} }))
+
+test('one answer, open to all: the topic is treated as having no owner, with no log read, and another topic is held as before', async () => {
+  let reads = 0
+  const d = deps({ agent: 'Werner', bot: () => 'MK_WernerBot', readOwners: async () => openRecord(true), recent: async () => { reads++; return [] } })
+  for (let i = 0; i < 2; i++) expect(await checkReply(d, post('I am blocked.', 1879))).toEqual({ why: 'open' })
+  expect(reads).toBe(0)
+  expect((await checkReply(d, post())).why).toBe('held')
+  expect((await checkReply(d, { chat_id: '-100999', thread_id: 1879, text: 'x' })).why).toBe('open')
+})
+
+test('one answer, open to all: absent, or any value but true, is a topic with its owner', async () => {
+  for (const v of [undefined, false, null, 'true', 1, {}, ['true']]) {
+    const read = openRecord(v)
+    expect(read.ok).toBe(true)
+    expect([v, await why([], { agent: 'Werner', bot: () => 'MK_WernerBot', readOwners: async () => read }, post('x', 1879))]).toEqual([v, 'held'])
+  }
+})
+
+test("one answer, open to all: the topic keeps its owner, who still answers an untagged post there", () => {
+  const read = openRecord(true)
+  if (!read.ok) throw new Error('owners')
+  expect(ownerOf(read.record, GROUP, 1879)).toBe('Grady')
 })
 
 // --- held -------------------------------------------------------------------------------
@@ -411,13 +533,20 @@ test('own-sent: a message keeps its topic, from the seed and from each line, and
 
 // --- the replay ------------------------------------------------------------------------
 
-type Event = { id?: number; at: string; thread: number; by?: string; reply_to?: number; edit?: boolean; names?: string[]; everyone?: boolean; short?: boolean; replayed?: boolean; tap_on?: number; reaction_to?: number; action?: string; reacted_at?: string }
+type Event = { id?: number; at: string; thread: number; by?: string; reply_to?: number; edit?: boolean; names?: string[]; topics?: number[]; sends?: string[]; everyone?: boolean; short?: boolean; replayed?: boolean; tap_on?: number; reaction_to?: number; action?: string; reacted_at?: string }
+
+const NAMES = replay.names as Record<string, string>
+const OWNED = replay.owners as Record<string, string>
 
 /** A fixture event as the log line it came from, with its facts written back as the least text that has them. */
 function lineOf(e: Event): LogRecord {
   if (e.tap_on !== undefined) return { ts: e.at, dir: 'in', type: 'tap', chat_id: GROUP, thread_id: e.thread, tap_on: e.tap_on, user_id: MONTY }
   if (e.reaction_to !== undefined) return { ts: e.at, dir: 'in', type: 'reaction', chat_id: GROUP, reaction_to: e.reaction_to, action: e.action, user_id: MONTY, reacted_at: e.reacted_at }
-  const text = [e.everyone ? '@everyone' : '', ...(e.names ?? []).map(n => `@MK_${n}Bot`), e.short ? 'https://t.me/c/4286764447/1/2' : 'x'].filter(Boolean).join(' ')
+  // An agent he sends there and does not name by the bridge's own rule: "Xx Grady" reads as a full name to it.
+  const sent = (e.sends ?? []).filter(n => !e.names?.includes(n)).map(n => `Xx ${n}`)
+  // A topic by the name his post can have had without naming its owner too: "R&D channel".
+  const topics = (e.topics ?? []).map(t => `${NAMES[t].startsWith(`${OWNED[t]} `) ? NAMES[t].slice(OWNED[t].length + 1) : NAMES[t]} channel`)
+  const text = [e.everyone ? '@everyone' : '', ...(e.names ?? []).map(n => `@MK_${n}Bot`), ...sent, ...topics, e.short ? 'https://t.me/c/4286764447/1/2' : 'x'].filter(Boolean).join(' ')
   return {
     ts: e.at, dir: e.by === 'Monty' ? 'in' : 'out', chat_id: GROUP, thread_id: e.thread, message_id: e.id, reply_to: e.reply_to ?? null, edit: e.edit ?? false, text,
     ...(e.by === 'Monty' ? { from_id: MONTY, from_is_bot: false } : { bot: `MK_${e.by}Bot` }),
@@ -425,29 +554,28 @@ function lineOf(e: Event): LogRecord {
 }
 
 test('one answer, the replay: five days of real posts into another agent\'s topic, each held or let through as the rules say', () => {
-  const owners = replay.owners as Record<string, string>
   const events = replay.events as Event[]
-  const got: Record<string, number[]> = { pointer: [], asked: [], held: [] }
+  const got: Record<string, number[]> = { open: [], pointer: [], asked: [], held: [] }
   for (const e of events) {
     if (!e.replayed || !e.by) continue
     // As the check would have read the logs just before this post went out.
     const now = Date.parse(e.at) - 1
     const records = events.filter(x => Date.parse(x.at) <= now).map(lineOf)
     const d = deps({ agent: e.by, bot: () => `MK_${e.by}Bot`, ownMessage: () => false, ownThread: () => undefined })
-    const a = askedIn(d, post('x', e.thread), owners[String(e.thread)], records, now)
-    got[e.short ? 'pointer' : a.monty === 'since' || a.owner === 'since' ? 'asked' : 'held'].push(e.id!)
+    const a = askedIn(d, post('x', e.thread), OWNED[e.thread], NAMES[e.thread], records, now)
+    got[(replay.open_to_all as string[]).includes(String(e.thread)) ? 'open' : e.short ? 'pointer' : a.monty === 'since' || a.owner === 'since' ? 'asked' : 'held'].push(e.id!)
   }
-  // Every member. 12978 is held here and was expected through in the brief: in
-  // the 24 hours before it nobody named, tagged or answered Grady in Now Playing.
-  // 12979 (Page, Now Playing) and 12988 (Grady, Maya R&D) are held and are in neither of its lists.
+  // Every member. In Maya R&D, 12972 (Werner) goes on 12969 and 12988 (Grady) on
+  // 12981, his orders in Now Playing. 12472 is in Alerts resolution, open to all.
   expect(got).toEqual({
-    pointer: [11952, 12472, 12496, 12658, 12815, 13067],
-    asked: [12187, 12191, 12269, 12322, 12459, 12463, 12466, 12668, 12805, 12819, 12834, 12977, 12982],
-    held: [12300, 12644, 12806, 12820, 12823, 12837, 12959, 12972, 12978, 12979, 12988, 13032],
+    open: [12472],
+    pointer: [11952, 12496, 12658, 12815, 13067],
+    asked: [12187, 12191, 12269, 12322, 12459, 12463, 12466, 12668, 12805, 12819, 12834, 12972, 12977, 12982, 12988],
+    held: [12300, 12644, 12806, 12820, 12823, 12837, 12959, 12978, 12979, 13032],
   })
 })
 
 test('one answer, the replay fixture holds no text of anybody\'s', () => {
   const keys = new Set((replay.events as object[]).flatMap(e => Object.keys(e)))
-  expect([...keys].sort()).toEqual(['action', 'at', 'by', 'edit', 'everyone', 'id', 'names', 'reacted_at', 'reaction_to', 'replayed', 'reply_to', 'short', 'tap_on', 'thread'].filter(k => keys.has(k)))
+  expect([...keys].sort()).toEqual(['action', 'at', 'by', 'edit', 'everyone', 'id', 'names', 'reacted_at', 'reaction_to', 'replayed', 'reply_to', 'sends', 'short', 'tap_on', 'thread', 'topics'].filter(k => keys.has(k)))
 })

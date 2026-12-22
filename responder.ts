@@ -179,7 +179,7 @@ function defaultReadAccess(): (agent: string) => Promise<AccessRead> {
 }
 
 /** The owners record: the forum it describes and each listed topic's owner, by thread key. */
-export type Owners = { chat_id: string; owners: Record<string, string>; /** Each listed topic's name, by thread key. */ names?: Record<string, string> }
+export type Owners = { chat_id: string; owners: Record<string, string>; /** Each listed topic's name, by thread key. */ names?: Record<string, string>; /** The thread keys of the topics open to every agent (`open_to_all`), read by one-answer.ts alone. */ openToAll?: string[] }
 export type OwnersRead = { ok: true; record: Owners } | { ok: false; why: string }
 export const NO_OWNERS: Owners = { chat_id: '', owners: {} }
 
@@ -209,14 +209,16 @@ export function parseOwners(text: string): OwnersRead {
   if (topics === null || typeof topics !== 'object' || Array.isArray(topics)) return { ok: false, why: 'its topics is not an object' }
   const owners: Record<string, string> = {}
   const names: Record<string, string> = {}
+  const open: string[] = []
   for (const [thread, row] of Object.entries(topics as Record<string, unknown>)) {
-    const { owner, name } = (row ?? {}) as { owner?: unknown; name?: unknown }
+    const { owner, name, open_to_all } = (row ?? {}) as { owner?: unknown; name?: unknown; open_to_all?: unknown }
+    if (open_to_all === true) open.push(thread)
     if (typeof name === 'string' && name) names[thread] = name
     if (owner === undefined || owner === null || owner === '') continue
     if (typeof owner !== 'string') return { ok: false, why: `topic ${thread}'s owner is not a name` }
     owners[thread] = owner
   }
-  return { ok: true, record: { chat_id, owners, names } }
+  return { ok: true, record: { chat_id, owners, names, ...(open.length > 0 ? { openToAll: open } : {}) } }
 }
 
 /**
@@ -249,6 +251,11 @@ function defaultReadOwners(): () => Promise<OwnersRead> {
 export function ownerOf(record: Owners, chat_id: number | string, threadId: number | undefined): string | undefined {
   if (String(chat_id) !== record.chat_id) return undefined
   return record.owners[threadKey(threadId)]
+}
+
+/** Does the record open this topic to every agent? Its owner is still who answers an untagged post there. */
+export function openToAll(record: Owners, chat_id: number | string, threadId: number | undefined): boolean {
+  return String(chat_id) === record.chat_id && record.openToAll?.includes(threadKey(threadId)) === true
 }
 
 /** Is this bot open (hears every post) in this topic, by its access, decided as its gate decides it? */
