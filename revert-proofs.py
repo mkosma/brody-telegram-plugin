@@ -91,6 +91,8 @@ FN*): a bot's name inside a person's full name is no mention, and a sentence
 word before the name is not a first name, in group-gate.ts.
 FN4-FN9 are Grady's ruling on it: "I", an all-caps word and another agent's
 name are never half of a person's name, and a greeting is a sentence word.
+FN10-FN12 are his ruling of 2026-12-22: a name in all capitals is a mention,
+except PAGE, and a verb that opens an order ("Get Taiichi") is no first name.
 
 The baseline includes "presence D6", which loads Vera's who-hears from the
 agents repo and requires it to agree with the gate. To run against a copy of
@@ -714,11 +716,11 @@ REVERTS = [
      "  if (nameMentionPattern(agent)?.test(text)) return 'name'\n",
      "mention A2: his name for a bot, as a plain word, delivers to that bot alone with addressed=\"name\", and invites nobody"),
     ("MA3", "name case", "group-gate.ts",
-     "  return new RegExp(`(^|[^\\\\w@])${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}`)\n",
-     "  return new RegExp(`(^|[^\\\\w@])${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}`, 'i')\n",
+     "  return new RegExp(`(^|[^\\\\w@])(?:${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}${shouted})`)\n",
+     "  return new RegExp(`(^|[^\\\\w@])(?:${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}${shouted})`, 'i')\n",
      "mention A3: \"this page is wrong\" mentions nobody; \"Page, look at this\" mentions Page"),
     ("MA3w", "name whole word", "group-gate.ts",
-     "  return new RegExp(`(^|[^\\\\w@])${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}`)\n",
+     "  return new RegExp(`(^|[^\\\\w@])(?:${notAfterFirstName}${agent}(?![\\\\w])${notBeforeLastName}${shouted})`)\n",
      "  return new RegExp(agent)\n",
      "mention A3: \"this page is wrong\" mentions nobody; \"Page, look at this\" mentions Page"),
     ("MA3c", "name needs capital", "group-gate.ts",
@@ -734,6 +736,18 @@ REVERTS = [
      "  const notBeforeLastName = `(?! (?!(?:${notLastNames.join('|')})(?!\\\\w))[A-Z])`\n",
      "  const notBeforeLastName = ''\n",
      "mention A6: a bot's name inside a person's full name is no mention"),
+    ("FN10", "all capitals", "group-gate.ts",
+     "  const shouted = agent === 'Page' ? '' : `|${agent.toUpperCase()}(?!\\\\w)`\n",
+     "  const shouted = ''\n",
+     "mention A7: his name for a bot in all capitals is a mention, whatever stands beside it, except PAGE"),
+    ("FN11", "PAGE is a word", "group-gate.ts",
+     "agent === 'Page' ? '' : `|",
+     "`|",
+     "mention A7: his name for a bot in all capitals is a mention, whatever stands beside it, except PAGE"),
+    ("FN12", "a verb is no first name", "group-gate.ts",
+     ", 'Get', 'Have', 'Tell', 'Ask', 'Bring', 'Let', 'Give', 'Make', 'Send']",
+     "]",
+     "mention A8: a capitalized verb that opens an order is no first name"),
     ("FN3", "full name: sentence words", "group-gate.ts",
      "  const notSentenceWord = `(?!(?:${notFirstNames.join('|')}) )`\n",
      "  const notSentenceWord = ''\n",
@@ -760,8 +774,8 @@ REVERTS = [
      "  const notFirstNames = [...SENTENCE_WORDS, ALL_CAPS]\n",
      "mention A6: a bot's name inside a person's full name is no mention"),
     ("FN9", "greetings are sentence words", "group-gate.ts",
-     "'Right', 'Morning', 'Evening', 'Afternoon', 'Night', 'Good', 'Great', 'Perfect', 'Agreed', 'Dear', 'Cool', 'Nice', 'Done']\n",
-     "'Right']\n",
+     "'Right', 'Morning', 'Evening', 'Afternoon', 'Night', 'Good', 'Great', 'Perfect', 'Agreed', 'Dear', 'Cool', 'Nice', 'Done', 'Get'",
+     "'Right', 'Get'",
      "mention A6: a bot's name inside a person's full name is no mention"),
     ("MA4", "name: not a bot", "inbound-gate.ts",
      "  if (!from || from.is_bot) return false\n",

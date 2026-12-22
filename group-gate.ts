@@ -95,9 +95,10 @@ export function repliesToTopicRoot(message: GateMessage | undefined): boolean {
  * as often as it is a first name: "OK Grady" and "Yes Page" are his words to
  * Grady and Page, and so are a greeting ("Morning Grady") and an
  * acknowledgment ("Great Page thanks"). These are the sentence words, and
- * after one of them the name still counts.
+ * after one of them the name still counts. So are the verbs that open an order:
+ * "Get Taiichi and Werner on this" (Grady's ruling, 2026-12-22).
  */
-export const SENTENCE_WORDS = ['Ok', 'OK', 'Okay', 'Yes', 'No', 'Hey', 'Hi', 'Thanks', 'Thank', 'So', 'And', 'But', 'Also', 'Please', 'Now', 'Then', 'Well', 'Sure', 'Right', 'Morning', 'Evening', 'Afternoon', 'Night', 'Good', 'Great', 'Perfect', 'Agreed', 'Dear', 'Cool', 'Nice', 'Done']
+export const SENTENCE_WORDS = ['Ok', 'OK', 'Okay', 'Yes', 'No', 'Hey', 'Hi', 'Thanks', 'Thank', 'So', 'And', 'But', 'Also', 'Please', 'Now', 'Then', 'Well', 'Sure', 'Right', 'Morning', 'Evening', 'Afternoon', 'Night', 'Good', 'Great', 'Perfect', 'Agreed', 'Dear', 'Cool', 'Nice', 'Done', 'Get', 'Have', 'Tell', 'Ask', 'Bring', 'Let', 'Give', 'Make', 'Send']
 
 /**
  * The fleet's agents, from the roster in FLEET.md (monty-ops ai/FLEET.md,
@@ -131,6 +132,11 @@ const ALL_CAPS = '[A-Z]{2,}'
  * all-caps word or another agent's name (`Werner I need your read`, `Grady
  * FYI the build is red`), and the word before it is no first name when it is
  * an all-caps word or another agent's name (`OMG Page what is open`).
+ *
+ * His name for an agent in ALL CAPITALS is a mention too, whatever stands
+ * beside it (`FUCK VERA why`): he is shouting, not naming a person. Not for
+ * Page, whose name in capitals is an ordinary word (`PAGE.md`). Grady's ruling,
+ * 2026-12-22, on the same principle.
  */
 export function bareNamePattern(agent: string | undefined): RegExp | undefined {
   if (!agent || !/^[A-Z][A-Za-z0-9]*$/.test(agent)) return undefined
@@ -139,7 +145,8 @@ export function bareNamePattern(agent: string | undefined): RegExp | undefined {
   const notSentenceWord = `(?!(?:${notFirstNames.join('|')}) )`
   const notAfterFirstName = `(?<!(?<![\\w@])${notSentenceWord}[A-Z]\\w* )`
   const notBeforeLastName = `(?! (?!(?:${notLastNames.join('|')})(?!\\w))[A-Z])`
-  return new RegExp(`(^|[^\\w@])${notAfterFirstName}${agent}(?![\\w])${notBeforeLastName}`)
+  const shouted = agent === 'Page' ? '' : `|${agent.toUpperCase()}(?!\\w)`
+  return new RegExp(`(^|[^\\w@])(?:${notAfterFirstName}${agent}(?![\\w])${notBeforeLastName}${shouted})`)
 }
 
 /** Why a message is a mention of this bot: the `addressed` an agent is told. */

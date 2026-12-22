@@ -239,7 +239,7 @@ test('one answer, sent from another topic: a post that names this agent and not 
 
 test('one answer, sent from another topic: the name in all capitals, or after a capitalized word, asks; lower case and part of a word do not', async () => {
   expect(await in39([sent39('TAKE THIS TO THE R&D CHANNEL GRADY?????')])).toBe('asked')
-  expect(await in39([sent39('Get Grady on this in the Maya R&D channel')])).toBe('asked')
+  expect(await in39([sent39('Loop Grady in on the Maya R&D channel')])).toBe('asked')
   for (const t of ['grady, use Maya R&D', 'Gradys use Maya R&D', 'UPGRADY use Maya R&D', 'x@Grady.com, Maya R&D']) expect([t, await in39([sent39(t)])]).toEqual([t, 'held'])
   expect(namesAgent('PAGE', 'Page')).toBe(true)
   // In the topic itself the bridge's own name rule still decides.

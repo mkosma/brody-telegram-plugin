@@ -1527,6 +1527,23 @@ test('mention A6: a bot\'s name inside a person\'s full name is no mention', () 
   expect(g.post({ text: 'Yes Page' })).toEqual({ decision: 'deliver', addressed: 'name' })
 })
 
+test('mention A7: his name for a bot in all capitals is a mention, whatever stands beside it, except PAGE', () => {
+  const said = (agent: string, text: string) => mentionReason({ text }, `MK_${agent}Bot`, undefined, agent, true)
+  for (const t of ['STOP VERA why', 'VERA! give me the link', 'TAKE IT THERE VERA?????', 'Dammit VERA', 'VERA Look at this']) expect([t, said('Vera', t)]).toEqual([t, 'name'])
+  for (const a of ROSTER7) expect([a, said(a, `${a.toUpperCase()}!`)]).toEqual([a, a === 'Page' ? undefined : 'name'])
+  for (const t of ['see PAGE.md', 'PAGE 3']) expect([t, said('Page', t)]).toEqual([t, undefined])
+  for (const t of ['VERAS', 'OVERA', 'x@VERA.com', 'VERA_1', 'vera']) expect([t, said('Vera', t)]).toEqual([t, undefined])
+  // Only his: the sender's word has to count.
+  expect(mentionReason({ text: 'VERA!' }, 'MK_VeraBot', undefined, 'Vera')).toBeUndefined()
+})
+
+test('mention A8: a capitalized verb that opens an order is no first name', () => {
+  const said = (agent: string, text: string) => mentionReason({ text }, `MK_${agent}Bot`, undefined, agent, true)
+  for (const v of ['Get', 'Have', 'Tell', 'Ask', 'Bring', 'Let', 'Give', 'Make', 'Send']) expect([v, said('Taiichi', `${v} Taiichi and Werner on this`)]).toEqual([v, 'name'])
+  expect(said('Page', 'Patrick Page was unreal')).toBeUndefined()
+  expect(said('Vera', 'Get Vera Wang on this')).toBeUndefined()
+})
+
 test('mention A4: a peer bot\'s post containing "Werner" delivers nothing to an absent Werner, and nobody but Monty mentions by name', () => {
   // A peer bot, a bot wearing Monty's id, and a person outside the top-level allowFrom.
   for (const from of [{ id: 333, is_bot: true }, { id: MONTY, is_bot: true }, { id: 222 }]) {

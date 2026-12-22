@@ -143,8 +143,8 @@ export function namesTopic(text: string, name: string, owner: string): boolean {
 /**
  * Does a post that names the topic name this agent? As a whole word, in the
  * name's own case or in all capitals ("TAKE THIS TO THE R&D CHANNEL GRADY"),
- * and beside a capitalized word too ("Get Taiichi"), which the bridge's name
- * rule (group-gate.ts) reads as a person's full name. Grady's ruling,
+ * and beside a capitalized word too, which the bridge's name rule
+ * (group-gate.ts) can read as a person's full name. Grady's ruling,
  * 2026-12-22: the post must also name the topic and buys one post, so a wrong
  * match costs little. For an order given in another topic only.
  */
