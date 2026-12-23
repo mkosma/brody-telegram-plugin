@@ -14,9 +14,10 @@
  *   1. THE PRIVATE-CHAT GATE   no post into a private chat but a named exemption
  *   2. REFERENCE LINKS         his items and issue references become links
  *   3. THE SEND PATH           reply, react and edit_message: the format, the
- *                              chunks, the copy-button check, and the hold on
- *                              a second answer in another agent's topic or on
- *                              work told again away from its home
+ *                              chunks, the copy-button check, the agent's name
+ *                              at the head, and the hold on a second answer in
+ *                              another agent's topic or on work told again
+ *                              away from its home
  *
  * The server calls the functions named in OUTBOUND_EXPORTS (outbound-loader.ts).
  * A version of this file that lacks one of them is not loaded, and the last
@@ -28,6 +29,7 @@ import { readFile } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, extname, join } from 'path'
 import { InputFile } from 'grammy'
+import { FLEET_AGENTS } from './group-gate.ts'
 import type { ReplyCheck } from './one-answer.ts'
 import { isGroupChatId, outEntry, safeTee, type Tee } from './post-log.ts'
 import type { RelayOutcome, RelayRequest } from './tag-relay.ts'
@@ -377,7 +379,10 @@ export function applyRefs(text: string, refs: Ref[], md: boolean, limit: number)
 /**
  * The linked form of each chunk of one message. The references are found in
  * the whole text, so a code block cut across two chunks still protects what
- * is in it; a reference a chunk boundary cuts through is left plain.
+ * is in it; a reference a chunk boundary cuts through is left plain. The first
+ * `head` characters are the name the bridge put there (withName): the
+ * references are found in what follows it, so a text that opens `47 is` still
+ * opens with it.
  */
 export function linkChunks(
   text: string,
@@ -385,8 +390,10 @@ export function linkChunks(
   links: HuddleLinks | undefined,
   md: boolean,
   limit: number,
+  head = 0,
 ): Array<{ text: string; entities?: TextLink[]; linked: number; ownUrl: boolean }> {
-  const { refs, ownUrl } = findRefs(text, links, md)
+  const { refs: found, ownUrl } = findRefs(text.slice(head), links, md)
+  const refs = found.map(r => ({ ...r, start: r.start + head, end: r.end + head }))
   let cursor = 0
   return chunks.map(c => {
     const start = text.indexOf(c, cursor)
@@ -476,6 +483,12 @@ export type ReplyDeps = {
    */
   check?: (post: NotePost) => Promise<ReplyCheck>
   /**
+   * The name this reply opens with, or undefined for none (names-first.ts).
+   * Asked beside `check`, and only for a text that does not open with a name.
+   * It keeps its own bound. Absent or throwing, the reply goes out without it.
+   */
+  name?: (post: NotePost) => Promise<string | undefined>
+  /**
    * What the agent is told about where it just posted (post-notes.ts): lines
    * added to the result after its first. Asked once the whole reply has gone
    * out to a group, and waited on for NOTES_TIMEOUT_MS at most. Absent, late or
@@ -524,6 +537,56 @@ async function checkFor<P>(check: ((post: P) => Promise<ReplyCheck>) | undefined
     return await check?.(post)
   } catch (err) {
     process.stderr.write(`telegram channel: ${failed}: ${err}\n`)
+    return undefined
+  }
+}
+
+/** The names a post can open with: the fleet's agents, and Sextus, whose words an agent posts for it. */
+const POST_NAMES = [...FLEET_AGENTS, 'Sextus']
+
+/** The text as he reads it, for its opening only: each link is its words, and the markup is out. */
+const asRead = (text: string): string =>
+  text.replace(/\[((?:\\.|[^\]\\])*)\]\((?:\\.|[^)\\])*\)/g, '$1').replace(/\\(.)/g, '$1').replace(/[*_~`|]/g, '')
+
+/**
+ * Does this text open with a name? A name does when a colon or "here" follows
+ * it: `Grady:`, `Sextus (2 of 2):`, `Page here.` The names are words too, so
+ * "Page three is done" does not. A comma counts after this agent's own name
+ * alone: "Grady, one correction" by Grady names who is talking, and by Page it
+ * calls him. An @name is a tag, never an opening.
+ */
+export function opensWithName(text: string, agent?: string, names: string[] = POST_NAMES): boolean {
+  const any = [...new Set([...(agent ? [agent] : []), ...names])].join('|')
+  return new RegExp(`^[^\\p{L}\\p{N}@]*(?:(?:${any})(?: ?\\([^)\\n]*\\))?(?::| here(?![\\p{L}\\p{N}'’]))${agent ? `|${agent},` : ''})`, 'u').test(asRead(text))
+}
+
+/** A text with the name at its head, and how many characters that added before the text's own. */
+type Named = { text: string; head: number }
+
+/**
+ * Put the name at the head. A MarkdownV2 quote must open its line, so there the
+ * name has a line of its own.
+ *
+ * Without the name when it would cost the post: a text past MAX_CHUNK_LIMIT is
+ * one an edit cannot send, and a MarkdownV2 text that filled one message would
+ * be cut wherever the limit falls, through a bold or a link, and refused.
+ */
+function withName(text: string, name: string | undefined, md: boolean, whole: number | undefined): Named {
+  const own = text.trimStart()
+  if (!name || own === '') return { text, head: 0 }
+  const head = `${name}:${md && /^(?:\*\*)?>/.test(own) ? '\n' : ' '}`
+  if (whole !== undefined && text.length <= whole && head.length + own.length > whole) return { text, head: 0 }
+  return { text: head + own, head: head.length }
+}
+
+/** The name for a reply that opens with none, or undefined. One that opens with a name is not asked about. A hook that throws names nothing. */
+async function nameOf(name: ReplyDeps['name'], post: NotePost): Promise<string | undefined> {
+  if (!name || opensWithName(post.text)) return undefined
+  try {
+    const agent = await name(post)
+    return agent && !opensWithName(post.text, agent) ? agent : undefined
+  } catch (err) {
+    process.stderr.write(`telegram channel: the name for a reply failed, so it goes out without one: ${err}\n`)
     return undefined
   }
 }
@@ -640,10 +703,19 @@ export async function runReply(
   const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
   const mode = access.chunkMode ?? 'length'
   const replyMode = access.replyToMode ?? 'first'
-  const chunks = chunk(text, limit, mode)
+  const links = await readLinks(deps.links)
+
+  // The last thing before the send, so a reply let through is one that is sent.
+  // The check and the notes are asked about the agent's own text.
+  const post: NotePost = { chat_id, thread_id: message_thread_id, text, ...(files.length > 0 ? { files: files.length } : {}) }
+  const [check, name] = await Promise.all([checkFor(deps.check, post), nameOf(deps.name, post)])
+  if (check?.held !== undefined) throw new Error(check.held)
+
+  const named = withName(text, name, parseMode !== undefined, parseMode ? limit : undefined)
+  const chunks = chunk(named.text, limit, mode)
   // His items and issue references become links here (part 2). The log, the
-  // relay and the pin record keep the text the agent wrote.
-  const linked = linkChunks(text, chunks, await readLinks(deps.links), parseMode !== undefined, MAX_CHUNK_LIMIT)
+  // relay and the pin record keep the text without them, with its name.
+  const linked = linkChunks(named.text, chunks, links, parseMode !== undefined, MAX_CHUNK_LIMIT, named.head)
   const sentIds: number[] = []
   const posts: SentPost[] = []
 
@@ -731,11 +803,6 @@ export async function runReply(
       }
     }
   }
-
-  // The last thing before the send, so a reply let through is one that is sent.
-  const post: NotePost = { chat_id, thread_id: message_thread_id, text, ...(files.length > 0 ? { files: files.length } : {}) }
-  const check = await checkFor(deps.check, post)
-  if (check?.held !== undefined) throw new Error(check.held)
 
   let ok = false
   try {
@@ -854,6 +921,24 @@ export type EditDeps = {
   keyboard?: (chat_id: string, message_id: number) => KeyboardNow | Promise<KeyboardNow>
   /** May this edit go out (work-home.ts)? As ReplyDeps.check: a `held` is the tool's error, and absent or throwing, the edit goes out. */
   check?: (post: EditPost) => Promise<ReplyCheck>
+  /**
+   * This agent's name and the message as it stands, by the post log, or
+   * undefined when the log does not hold it. An edit keeps the name of a
+   * message that opens with it, and never adds one. Absent or throwing, the
+   * edit goes out as written.
+   */
+  standing?: (chat_id: string, message_id: number) => { agent: string; text: string } | undefined
+}
+
+/** The name an edit has to keep, or undefined: the message opens with this agent's, and the new text opens with none. */
+function nameToKeep(standing: EditDeps['standing'], post: EditPost): string | undefined {
+  try {
+    const now = standing?.(post.chat_id, post.message_id)
+    return now && opensWithName(now.text, now.agent, []) && !opensWithName(post.text, now.agent) ? now.agent : undefined
+  } catch (err) {
+    process.stderr.write(`telegram channel: the name an edit keeps could not be read, so the edit goes out as written: ${err}\n`)
+    return undefined
+  }
 }
 
 export async function runEditMessage(
@@ -884,12 +969,14 @@ export async function runEditMessage(
   }
   const editFormat = (args.format as string | undefined) ?? 'text'
   const editParseMode = editFormat === 'markdownv2' ? 'MarkdownV2' as const : undefined
-  // Linked as a reply is (part 2). The log keeps the text the agent wrote.
+  // Linked as a reply is (part 2). The log keeps the text without the links, with its name.
   const text = args.text as string
-  const [linked] = linkChunks(text, [text], await readLinks(deps.links), editParseMode !== undefined, MAX_CHUNK_LIMIT)
+  const post: EditPost = { chat_id, message_id: Number(args.message_id), text }
+  const named = withName(text, nameToKeep(deps.standing, post), editParseMode !== undefined, MAX_CHUNK_LIMIT)
+  const [linked] = linkChunks(named.text, [named.text], await readLinks(deps.links), editParseMode !== undefined, MAX_CHUNK_LIMIT, named.head)
   const other = { ...(editParseMode ? { parse_mode: editParseMode } : {}), ...linkOptions(linked), ...(keyboard ? { reply_markup: keyboard } : {}) }
   // The last thing before the edit, so an edit let through is one that is made.
-  const check = await checkFor(deps.check, { chat_id, message_id: Number(args.message_id), text }, 'the work-home check failed, so the edit goes out')
+  const check = await checkFor(deps.check, post, 'the work-home check failed, so the edit goes out')
   if (check?.held !== undefined) throw new Error(check.held)
   let edited: true | Edited | undefined
   try {
@@ -910,7 +997,7 @@ export async function runEditMessage(
       thread_id: msg?.message_thread_id,
       message_id: Number(id),
       reply_to: msg?.reply_to_message?.message_id,
-      text: args.text as string,
+      text: named.text,
       edit: true,
       // What the message was left with: the next edit reads it here.
       reply_markup: keyboard,

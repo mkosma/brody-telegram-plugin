@@ -66,6 +66,7 @@ import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
 import { checkReply, OwnPosts, recentPostsReader, signalReader, welcomeReader, type CheckDeps } from './one-answer.ts'
 import { checkWorkHome, HeldWork, workHomesPath, workHomesReader, type WorkDeps } from './work-home.ts'
 import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
+import { nameFor, type NameDeps } from './names-first.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
 import { breakdownSignal, appendBreakdownLog, readTeeSet, markedByBridge, BREAKDOWN_LOGS, type BreakdownDeps } from './breakdown-signal.ts'
@@ -863,8 +864,6 @@ const noteDeps: NoteDeps = {
   agent: ACCESS_AGENT,
   bot: () => botUsername,
   roster: readRoster,
-  // The topic's last day by the post logs' one reader (peer-posts.ts), bounded.
-  posts: topicPostsReader({ run: spawnOutput }),
   ownMessage: (chat_id, message_id) => ownSent.has(chat_id, message_id),
 }
 
@@ -883,6 +882,15 @@ const checkDeps: CheckDeps = {
   signal: signalReader({ run: spawnOutput }),
   own: new OwnPosts(),
   tee,
+}
+
+// The agent's name opens its reply where more than one agent talks (names-first.ts).
+const nameDeps: NameDeps = {
+  agent: ACCESS_AGENT,
+  bot: noteDeps.bot,
+  readOwners: checkDeps.readOwners,
+  // The topic's last day by the post logs' one reader (peer-posts.ts), bounded.
+  posts: topicPostsReader({ run: spawnOutput }),
 }
 
 // Work has one home (work-home.ts): asked of a reply after the check above, and of an edit.
@@ -923,7 +931,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // here, and a bad callback_data refuses the reply before anything is sent.
         const replyArgs = withCheckedKeyboard(args)
         return await runReply(
-          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkWorkHome(workDeps, p, () => checkReply(checkDeps, p)), notes: (p, found) => replyNotes(noteDeps, p, found) },
+          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkWorkHome(workDeps, p, () => checkReply(checkDeps, p)), name: p => nameFor(nameDeps, p), notes: (p, found) => replyNotes(noteDeps, p, found) },
           replyArgs,
         )
       }
@@ -954,7 +962,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // With none given the message keeps the keyboard it has now, by the post log
         // (keyboard-now.ts). In this message's turn, so a tap's freeze is not undone.
         return await messageTurns.run(String(args.chat_id), Number(args.message_id), () => runEditMessage(
-          { api: bot.api, assertAllowedChat, tee, links: huddleLinks, keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id), check: p => checkWorkHome(workDeps, p) },
+          { api: bot.api, assertAllowedChat, tee, links: huddleLinks, keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id), check: p => checkWorkHome(workDeps, p), standing: (chat_id, message_id) => { const post = pinDeps.logged?.(chat_id, message_id); return post && { agent: ACCESS_AGENT, text: post.text } } },
           editArgs,
         ))
       }

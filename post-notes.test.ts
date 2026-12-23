@@ -3,7 +3,7 @@
  * in outbound.ts).
  *
  * Brief: agents/Grady/design/BRIEF-the-bridge-tells-an-agent-where-it-is-posting-2026-12-19,
- * parts B, C and D, and, for whose topic it is, the check that runs before the
+ * parts B and C, and, for whose topic it is, the check that runs before the
  * send (one-answer.ts, its rules in one-answer.test.ts). Nothing here calls Telegram: the unit tests hand the send
  * path a stub API, and the end-to-end tests run the real server.ts against a
  * stub Bot API, with a stub in place of tail-fleet-posts.
@@ -15,7 +15,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { runReply, notesFor, NOTES_TIMEOUT_MS, type NotePost, type ReplyDeps } from './outbound.ts'
 import { checkReply, firstPostLine, OwnPosts, type CheckDeps } from './one-answer.ts'
-import { replyNotes, hearsUntagged, pointsElsewhere, startsWithName, topicPostsReader, ownerNote, nameNote, UNHEARD_NOTE, RECENT_MS, type NoteDeps, type LogRecord } from './post-notes.ts'
+import { replyNotes, hearsUntagged, pointsElsewhere, topicPostsReader, ownerNote, UNHEARD_NOTE, RECENT_MS, type NoteDeps, type LogRecord } from './post-notes.ts'
 import { ACCESS_TIMEOUT_MS, type OwnersRead } from './responder.ts'
 import type { GroupPolicy } from './group-gate.ts'
 
@@ -48,7 +48,7 @@ const bots = (agent: string, thread: number, message_id: number, text: string, o
   ({ ts: ago(o.at ?? 10 * MIN), dir: 'out', chat_id: GROUP, thread_id: thread, message_id, reply_to: o.reply_to ?? null, text, edit: o.edit ?? false, keyboard: [], bot: `MK_${agent}Bot` })
 
 /** Grady's bridge, present in topics 40, 41 and 42, so only the note under test can appear. */
-type Deps = NoteDeps & { errs: string[]; readOwners: CheckDeps['readOwners'] }
+type Deps = NoteDeps & Pick<CheckDeps, 'readOwners' | 'now' | 'stderr'> & { posts: ReturnType<typeof topicPostsReader>; errs: string[] }
 function noteDeps(over: Partial<Deps> & { owners?: Record<string, string>; log?: LogRecord[] } = {}): Deps {
   const errs: string[] = []
   const { owners, log, ...rest } = over
@@ -319,71 +319,6 @@ test("post reader: one topic's last 24 hours from the fleet's one reader, bounde
   expect(await topicPostsReader({ run: run(0, true) })(GROUP, 41)).toBeUndefined()
 })
 
-// --- part D: start with your name ------------------------------------------------------
-
-test('name: in a topic with no owner where another agent posted in the last 24 hours, a reply that does not begin with this agent\'s name is told to, word for word', async () => {
-  const log = [bots('Vera', 42, 920, 'Vera: the ledger is reconciled.')]
-  expect(await noted(noteDeps({ ...MAYAS, log }), post(42, 'The build is green.'))).toEqual(['Several agents talk here: start with your name ("Grady: ...").'])
-  const r = replyWith(p => noted(noteDeps({ ...MAYAS, log }), p))
-  expect(await r.reply({ message_thread_id: 42, text: 'Green.' })).toBe(`sent (id: 500)\n${nameNote('Grady')}`)
-  // After the unheard note, when this bot is absent there too.
-  expect(await noted(absentDeps({ ...MAYAS, log }), post(42, 'The build is green.'))).toEqual([UNHEARD_NOTE, nameNote('Grady')])
-})
-
-test('name: a reply that begins with this agent\'s name adds nothing, and the post logs are not read for it', async () => {
-  let reads = 0
-  const deps = noteDeps({ ...MAYAS, posts: async () => { reads++; return [bots('Vera', 42, 920, 'Vera: hello')] } })
-  for (const text of ['Grady: the build is green.', 'Grady here. Green.', '*Grady:* green', '  Grady, for the record: green', "Grady's read: green"]) {
-    expect(await noted(deps, post(42, text))).toEqual([])
-  }
-  expect(reads).toBe(0)
-  // The name somewhere else, another agent's name first, and a longer word are not it.
-  for (const text of ['The build is green. Grady', 'Vera: Grady says green', 'Gradys build is green', 'grady: green']) {
-    expect(startsWithName(text, 'Grady')).toBe(false)
-  }
-})
-
-test('name: nothing where no other agent posted in the last 24 hours', async () => {
-  const quiet = async (log: LogRecord[], thread = 42) => (await noted(noteDeps({ ...MAYAS, log }), post(thread, 'The build is green.'))).length === 0
-  expect(await quiet([])).toBe(true)
-  // This bot's own posts, his posts, a tap row, an older post, and another topic's posts are not another agent talking here.
-  expect(await quiet([bots('Grady', 42, 920, 'earlier')])).toBe(true)
-  expect(await quiet([his(42, 921, 'hello all')])).toBe(true)
-  expect(await quiet([{ ts: ago(MIN), dir: 'in', type: 'tap', chat_id: GROUP, thread_id: 42, tap_on: 950, user_id: MONTY, data: 'x', bot: 'MK_VeraBot' }])).toBe(true)
-  expect(await quiet([bots('Vera', 42, 920, 'Vera: hello', { at: 25 * HOUR })])).toBe(true)
-  expect(await quiet([bots('Vera', 40, 920, 'Vera: hello')])).toBe(true)
-  expect(await quiet([bots('Vera', 42, 920, 'Vera: hello', { at: 23 * HOUR })])).toBe(false)
-  // A peer's post as this bridge logged its delivery (an in line) is not the out line of the bot that posted.
-  expect(await quiet([{ ...his(42, 922, 'Vera: hello'), from_user: 'MK_VeraBot', from_id: null, from_is_bot: true, via: 'post-log' }])).toBe(true)
-})
-
-test('name: only in a topic with no owner: an owned topic never gets this one', async () => {
-  const log = [bots('Vera', 41, 920, 'Vera: hello'), bots('Vera', 40, 921, 'Vera: hello')]
-  expect(await noted(noteDeps({ ...MAYAS, log: [...log, his(41, 930, 'Grady?')] }), post(41, 'The build is green.'))).toEqual([firstPostLine('Maya', undefined)])
-  expect(await replyNotes(noteDeps({ ...MAYAS, log }), post(41, 'The build is green.'), { why: 'welcome', owner: 'Maya' })).toEqual([])
-  expect(await noted(noteDeps({ ...MAYAS, log }), post(40, 'The build is green.'))).toEqual([])
-})
-
-test('name: no note when the owner cannot be read, the post logs cannot be read, or this bot does not know its username', async () => {
-  const log = [bots('Vera', 42, 920, 'Vera: hello')]
-  const noOwners = noteDeps({ readOwners: async () => ({ ok: false, why: 'timed out' }), log })
-  expect(await noted(noOwners, post(42, 'Green.'))).toEqual([])
-  expect(noOwners.errs.length).toBe(1)
-  const noPosts = noteDeps({ ...MAYAS, posts: async () => undefined })
-  expect(await noted(noPosts, post(42, 'Green.'))).toEqual([])
-  expect(noPosts.errs).toEqual(['telegram channel: the post logs could not be read, so nothing shows whether several agents talk in the topic\n'])
-  expect(await noted(noteDeps({ ...MAYAS, log, bot: () => '' }), post(42, 'Green.'))).toEqual([])
-  expect(await noted(noteDeps({ ...MAYAS, log, agent: '<Agent>' }), post(42, 'Green.'))).toEqual([])
-})
-
-test('name: a post reader that throws leaves the plain sent result', async () => {
-  const r = replyWith(p => noted(noteDeps({ ...MAYAS, posts: async () => { throw new Error('post reader broke') } }), p))
-  let text = ''
-  const err = await stderrOf(async () => { text = await r.reply({ message_thread_id: 42, text: 'Green.' }) })
-  expect(text).toBe('sent (id: 500)')
-  expect(err).toContain('post reader broke')
-})
-
 // --- end to end: the real server.ts against a stub Bot API ----------------------------
 
 const TOKEN = '123456:TEST-ONLY-fixture-token-never-live'
@@ -569,7 +504,8 @@ test("end to end, one answer: in another agent's topic a reply is held until Mon
   welcome(60_000)
   expect(await bridge.reply({ message_thread_id: 41, text: 'Welcomed.' })).toMatch(/^sent \(id: \d+\)$/)
   expect(await bridge.reply({ message_thread_id: 41, text: 'Again.' })).toMatch(/^sent \(id: \d+\)$/)
-  expect(out()).toEqual(['Mine.', 'In my topic: https://t.me/c/4286764447/40/5001', 'I think so.', 'No.', 'Welcomed.', 'Again.'])
+  // In her topic each opens with his name (names-first.ts).
+  expect(out()).toEqual(['Mine.', 'Grady: In my topic: https://t.me/c/4286764447/40/5001', 'Grady: I think so.', 'Grady: No.', 'Grady: Welcomed.', 'Grady: Again.'])
   bridge.kill()
 })
 
@@ -585,7 +521,7 @@ test("end to end, one answer: Werner's bridge reads the breakdown watch beside t
   expect(await bridge.reply({ message_thread_id: 41, text: 'First.' })).toMatch(/^sent \(id: \d+\)$/)
   expect(await bridge.reply({ message_thread_id: 41, text: 'Second.' })).toMatch(/^sent \(id: \d+\)$/)
   const lines = readFileSync(join(tee, `${BOT}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l))
-  expect(lines.map(e => [e.dir, e.text, e.in_breakdown])).toEqual([['held', 'Late.', undefined], ['out', 'First.', true], ['out', 'Second.', true]])
+  expect(lines.map(e => [e.dir, e.text, e.in_breakdown])).toEqual([['held', 'Late.', undefined], ['out', 'Werner: First.', true], ['out', 'Werner: Second.', true]])
   bridge.kill()
 })
 
@@ -644,19 +580,43 @@ test("end to end, work home: a reply and an edit that give another topic's work 
   bridge.kill()
 })
 
-test('end to end, name: in a topic with no owner where another bot posted, a reply is told to start with the name, and one that does is not', async () => {
+test("end to end, name: where another agent talks the bridge puts the name first, once; an edit keeps it, by the post log; and alone with him, or with the logs unreadable, it adds none", async () => {
   const stub = startStub()
-  const bridge = await startBridge(stub, {
-    groups: groupsOpenIn('40', '42'), owners: { '40': ME },
-    posts: [{ ts: new Date(Date.now() - 60_000).toISOString(), dir: 'out', chat_id: GROUP, thread_id: 42, message_id: 920, reply_to: null, text: 'Vera: the ledger is reconciled.', edit: false, keyboard: [], bot: 'MK_VeraBot' }],
-  })
-  expect((await bridge.reply({ message_thread_id: 42, text: 'The build is green.' })).split('\n').slice(1)).toEqual([nameNote(ME)])
-  expect(await bridge.reply({ message_thread_id: 42, text: 'Grady: the build is green.' })).toMatch(/^sent \(id: \d+\)$/)
-  // His own topic has an owner: no such note there.
-  expect(await bridge.reply({ message_thread_id: 40, text: 'The build is green.' })).toMatch(/^sent \(id: \d+\)$/)
-  // No other bot has posted: nothing.
-  writeFileSync(join(bridge.home, 'posts.jsonl'), '')
-  expect(await bridge.reply({ message_thread_id: 42, text: 'The build is green.' })).toMatch(/^sent \(id: \d+\)$/)
-  expect(stub.of('sendMessage').map(c => c.body.text)).toEqual(['The build is green.', 'Grady: the build is green.', 'The build is green.', 'The build is green.'])
+  const bridge = await startBridge(stub, { groups: groupsOpenIn('40', '41', '42'), owners: { '40': ME, '41': 'Maya' } })
+  const vera = (thread_id: number, ms: number) => writeFileSync(join(bridge.home, 'posts.jsonl'), JSON.stringify({ ts: new Date(Date.now() - ms).toISOString(), dir: 'out', chat_id: GROUP, thread_id, message_id: 920, reply_to: null, text: 'Done here.', edit: false, keyboard: [], bot: 'MK_VeraBot' }) + '\n')
+  const last = (method: string) => stub.of(method).at(-1)!.body.text
+  // Nobody else there: no name, in a topic with no owner and in his own.
+  await bridge.reply({ message_thread_id: 42, text: 'Alone.' })
+  expect(last('sendMessage')).toBe('Alone.')
+  const plain = (await bridge.reply({ message_thread_id: 40, text: 'Alone.' })).match(/id: (\d+)/)![1]
+  expect(last('sendMessage')).toBe('Alone.')
+  // Vera two hours ago: enough in 42, not in his own topic.
+  vera(42, 2 * HOUR)
+  const sent = await bridge.reply({ message_thread_id: 42, text: 'The build is green.' })
+  expect(sent).toMatch(/^sent \(id: \d+\)$/)
+  expect(last('sendMessage')).toBe('Grady: The build is green.')
+  await bridge.reply({ message_thread_id: 42, text: 'Grady here. Green.' })
+  expect(last('sendMessage')).toBe('Grady here. Green.')
+  vera(40, 2 * HOUR)
+  await bridge.reply({ message_thread_id: 40, text: 'Alone.' })
+  expect(last('sendMessage')).toBe('Alone.')
+  vera(40, MIN)
+  await bridge.reply({ message_thread_id: 40, text: 'Two of us.' })
+  expect(last('sendMessage')).toBe('Grady: Two of us.')
+  // Maya's topic: his line with the link there opens with his name, and no post of hers is needed.
+  await bridge.reply({ message_thread_id: 41, text: 'In my topic: https://t.me/c/4286764447/40/5001' })
+  expect(last('sendMessage')).toBe('Grady: In my topic: https://t.me/c/4286764447/40/5001')
+  // The edits: of a post that has a name, and of one that has none.
+  await bridge.edit({ message_id: sent.match(/id: (\d+)/)![1], text: 'The build is red.' })
+  expect(last('editMessageText')).toBe('Grady: The build is red.')
+  await bridge.edit({ message_id: plain, text: 'Still alone.' })
+  expect(last('editMessageText')).toBe('Still alone.')
   bridge.kill()
+  // A reader that fails: the post goes out as written, and stderr says so.
+  const blind = startStub()
+  const other = await startBridge(blind, { groups: groupsOpenIn('42'), tailScript: 'exit 3' })
+  await other.reply({ message_thread_id: 42, text: 'Green.' })
+  expect(blind.of('sendMessage').map(c => c.body.text)).toEqual(['Green.'])
+  expect(other.stderr()).toContain('goes out without the name: the post logs could not be read')
+  other.kill()
 })

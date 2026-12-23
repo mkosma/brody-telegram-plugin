@@ -783,7 +783,8 @@ test('end to end: one untagged post in Brody\'s own topic with Vera, Brody, Wern
 
   expect((await werner.reply({ text: 'Noted.', message_thread_id: 43 })).isError).toBeFalsy()
   expect((await brody.reply({ text: 'Added.', message_thread_id: 43 })).isError).toBeFalsy()
-  expect(wStub.sent.map(s => s.text)).toEqual(['Noted.'])
+  // The topic is Brody's, so Werner's post opens with his name (names-first.ts).
+  expect(wStub.sent.map(s => s.text)).toEqual(['Werner: Noted.'])
   expect(bStub.sent.map(s => s.text)).toEqual(['Added.'])
   expect(werner.log().map(l => [l.kind, l.thread, l.message_id, l.responder])).toEqual([['would-refuse', '43', 5214, 'Brody']])
   expect(brody.log()).toEqual([])

@@ -24,13 +24,8 @@
  * line stands in place of every other note. The owner note is left for the
  * reply it let go because it could not tell.
  *
- * START WITH YOUR NAME (part D). His rule 4, 9648 msg 11743: "When agents post
- * in any channel that has multiple agents interacting it's great as a rule to
- * start those with their name". In a topic with no owner where another
- * agent's bot has posted in the last 24 hours, a reply that does not begin
- * with this agent's name is told so. A topic whose owner could not be read,
- * post logs that could not be read, and a bot that does not know its own
- * username yet add no note: nothing shows that several agents talk there.
+ * START WITH YOUR NAME (part D) is gone: the bridge now puts the name there
+ * itself, before the post goes out (names-first.ts).
  *
  * Kept out of server.ts because importing server.ts starts the bot.
  */
@@ -42,7 +37,6 @@ import type { NotePost } from './outbound.ts'
 import { parsePeerRecords, PEER_READ_MAX_CHARS, TAIL_FLEET_POSTS_BIN } from './peer-posts.ts'
 import { isGroupChatId } from './post-log.ts'
 import { ACCESS_TIMEOUT_MS, botOpen, taggedAgents } from './responder.ts'
-import { botAgent } from './tag-relay.ts'
 
 export type NoteDeps = {
   /** This bot's own access, as its gate loads it: Monty's ids and the groups. */
@@ -54,18 +48,14 @@ export type NoteDeps = {
   bot: () => string
   /** The roster, or undefined when it could not be read. */
   roster: () => string[] | undefined
-  /** The last 24 hours of post-log records for one topic, every bot's, or undefined when they could not be read. */
-  posts: (chat_id: string, thread_id: number | undefined) => Promise<LogRecord[] | undefined>
   /** Is this message one of this bot's own sent messages (own-sent.ts)? */
   ownMessage: (chat_id: string, message_id: number) => boolean
-  now?: () => number
-  stderr?: (line: string) => void
 }
 
 /** One post-log record, as `tail-fleet-posts --json` prints it. */
 export type LogRecord = Record<string, unknown>
 
-/** How far back a post still counts as an invitation, and as another agent talking here. */
+/** How far back a post still counts as an invitation, and as another agent talking in a topic (names-first.ts). */
 export const RECENT_MS = 24 * 60 * 60 * 1000
 
 export const UNHEARD_NOTE = "You don't hear untagged posts in this topic. His typed answer reaches you only as a reply to this message or with your name in it. If you need an answer, say so in the post, or take it to a topic you hear."
@@ -82,19 +72,12 @@ export function hearsUntagged(deps: NoteDeps, post: NotePost): boolean {
 export const ownerNote = (owner: string): string =>
   `This is ${owner}'s topic. Stay only if Monty or ${owner} asked you in; otherwise one or two lines with a link, and take the rest to your own topic.`
 
-export const nameNote = (agent: string): string => `Several agents talk here: start with your name ("${agent}: ...").`
-
-/** Does this reply begin with the agent's name, as a whole word? Markup that opens a line (bold, a quote, a bracket) may stand before it. */
-export function startsWithName(text: string, agent: string): boolean {
-  return new RegExp(`^[\\s*_~\`>"'(\\[]*${agent}(?![A-Za-z0-9_])`).test(text)
-}
-
 /**
  * Reads one topic's last 24 hours from every bot's post log, by the fleet's
  * one reader, bounded as the owners read is. Undefined when the reader fails,
  * times out, or its output was cut: a partial list is not read as the whole.
  */
-export function topicPostsReader(deps: { run: OutputRunner; bin?: string; timeoutMs?: number; now?: () => number }): NoteDeps['posts'] {
+export function topicPostsReader(deps: { run: OutputRunner; bin?: string; timeoutMs?: number; now?: () => number }): (chat_id: string, thread_id: number | undefined) => Promise<LogRecord[] | undefined> {
   return async (chat_id, thread_id) => {
     const since = new Date((deps.now ?? Date.now)() - RECENT_MS).toISOString()
     const argv = [deps.bin ?? TAIL_FLEET_POSTS_BIN, '--json', '--since', since, ...(thread_id != null ? ['--thread', String(thread_id)] : [])]
@@ -157,23 +140,9 @@ export async function replyNotes(deps: NoteDeps, post: NotePost, check?: ReplyCh
   // The agent's one post in another agent's topic carries that line and no other.
   if (check?.line) return [check.line]
   const notes: string[] = []
-  const stderr = deps.stderr ?? ((l: string) => { process.stderr.write(l) })
   if (!hearsUntagged(deps, post)) notes.push(UNHEARD_NOTE)
 
-  // Whose topic this is, as the check read it before the post went out. An
-  // agent with no verified name cannot be told apart from the owner.
-  if (!check || !/^[A-Za-z][A-Za-z0-9]*$/.test(deps.agent)) return notes
-  if (check.why === 'unknown' && check.owner) notes.push(ownerNote(check.owner))
-
-  // A topic with no owner where another agent's bot has posted in the last day.
-  if (check.why === 'open' && !check.owner && !startsWithName(post.text, deps.agent)) {
-    const now = (deps.now ?? Date.now)()
-    const mine = deps.bot().toLowerCase()
-    const all = mine ? await deps.posts(post.chat_id, post.thread_id) : []
-    const posts = all?.filter(e => inTopic(e, post.chat_id, post.thread_id) && now - Date.parse(String(e.ts)) <= RECENT_MS)
-    if (!posts) stderr('telegram channel: the post logs could not be read, so nothing shows whether several agents talk in the topic\n')
-    const another = (posts ?? []).some(e => e.dir === 'out' && isPost(e) && typeof e.bot === 'string' && botAgent(e.bot) !== undefined && e.bot.toLowerCase() !== mine)
-    if (another) notes.push(nameNote(deps.agent))
-  }
+  // Whose topic this is, as the check read it before the post went out.
+  if (check?.why === 'unknown' && check.owner) notes.push(ownerNote(check.owner))
   return notes
 }

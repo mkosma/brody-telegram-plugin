@@ -236,7 +236,7 @@ function without(source: string, original: string, replaced: string): string {
 const BEFORE = [
   ['    if (exemption === undefined || !Object.hasOwn(PRIVATE_CHAT_EXEMPTIONS, exemption)) throw new Error(PRIVATE_CHAT_REFUSAL)\n', ''],
   ["  if (isPrivateChatId(p.chat_id) && !method.startsWith('get') && !exemptionCovers(p[EXEMPT], method)) {", '  if (false) {'],
-  ['  const { refs, ownUrl } = findRefs(text, links, md)\n', '  const { refs, ownUrl } = { refs: [] as Ref[], ownUrl: false }\n'],
+  ['  const { refs: found, ownUrl } = findRefs(text.slice(head), links, md)\n', '  const { refs: found, ownUrl } = { refs: [] as Ref[], ownUrl: false }\n'],
 ].reduce((s, [a, b]) => without(s, a, b), REAL)
 
 async function startBridge(stub: ReturnType<typeof startStub>, outbound: string) {
