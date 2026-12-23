@@ -2,8 +2,9 @@
  * One answer in another agent's topic, then the work moves.
  *
  * Briefs: agents/Grady/design/BRIEF-one-answer-in-another-agents-topic-2026-12-22,
- * and BRIEF-one-answer-two-more-ways-in-2026-12-22 (an order given in another
- * topic, and a topic open to all).
+ * BRIEF-one-answer-two-more-ways-in-2026-12-22 (an order given in another
+ * topic, and a topic open to all), and
+ * BRIEF-a-breakdown-lets-werner-through-the-topic-gate-2026-12-23.
  * Monty's rules: FLEET 9648 msg 11743 (2026-12-17); his ask, 1656 msg 13076.
  *
  * WHY. He asks wherever he is, the agent answers there, and nothing moved the
@@ -12,7 +13,8 @@
  *
  * THIS RUNS BEFORE ANYTHING IS SENT AND CAN REFUSE (outbound.ts, runReply). It
  * covers a reply into a topic agents/topics/owners.json gives to another
- * agent. The reply goes through when any one of these holds, in this order:
+ * agent. The reply goes through when any one of these holds, in this order, but
+ * that 6 is asked before 3, so that a post it lets through spends no ask:
  *   1. the topic has no owner on record, is open to all on record, or is this agent's;
  *   2. it is at most two lines with a link to another topic (pointsElsewhere),
  *      and carries no file;
@@ -22,7 +24,10 @@
  *      in any topic of the group, tagged, named or replied to it, or called
  *      everyone, in a post that names this topic (namesTopic, namesAgent);
  *   4. the owner's agent named this agent there since that post, within 24 hours;
- *   5. the owner has welcomed this agent there, unexpired (welcome-agent-to-topic).
+ *   5. the owner has welcomed this agent there, unexpired (welcome-agent-to-topic);
+ *   6. this agent is Werner, a breakdown watch is open on this topic, and its
+ *      newest signal is under 24 hours old. An open watch alone is not enough:
+ *      no watch ends by itself, so most topics have one. Any number of posts.
  * Otherwise nothing is sent, and the tool's error says where the post goes.
  * Sending the same again is held again. There is no override.
  *
@@ -30,11 +35,14 @@
  * would not have passed. One reply is one post, however many parts it was split
  * into. An edit is no post. A line the bridge itself wrote (an /invite answer,
  * the answer at the usage limit) is marked `by_bridge` in the post log and is
- * not the agent's post: it never spends the agent's one answer.
+ * not the agent's post: it never spends the agent's one answer. Nor does a post
+ * rule 6 let through, marked `in_breakdown` there (outbound.ts).
  *
  * WHEN IT CANNOT TELL, THE REPLY GOES OUT, with one line on stderr: the owners
- * record, the post logs or the welcome record unreadable, cut or late, or
- * anything here throwing. The whole check has one bound, ACCESS_TIMEOUT_MS.
+ * record, the post logs, the welcome record or, for Werner, the breakdown
+ * watch's record unreadable, cut or late, or anything here throwing. A watch
+ * record that cannot be read matters only where the other five would hold. The
+ * whole check has one bound, ACCESS_TIMEOUT_MS.
  *
  * TWO REPLIES SECONDS APART. The log line of the first may not be written when
  * the second is checked, or the first may still be on its way out. So a full
@@ -51,12 +59,17 @@
  * Another host reads it over the mount, by a bounded subprocess, as the access
  * files are read (responder.ts).
  *
+ * THE WATCH RECORD is breakdown-watch.json beside the post logs on maxi, where
+ * Werner runs, written only by bring-werner-to-a-breakdown (monty-ops). Each
+ * run of it writes the whole file, so a missing one is a failed read.
+ *
  * EVERY HOLD is one line in this bot's post log, dir "held", type "hold", which
  * `tail-fleet-posts --holds` reads from both hosts.
  *
  * Kept out of server.ts because importing server.ts starts the bot.
  */
 
+import { WATCH_AGENT, WATCH_FILE, watchKey } from './breakdown-kick.ts'
 import { threadKey } from './group-gate.ts'
 import { EVERYONE_RE } from './inbound-gate.ts'
 import type { OutputRunner } from './invite-excuse.ts'
@@ -94,6 +107,9 @@ export class OwnPosts {
 
 export type WelcomeRead = { ok: true; until?: number } | { ok: false; why: string }
 
+/** The time of the newest breakdown signal of the watch open on a topic; none, and no watch is open there. */
+export type SignalRead = { ok: true; at?: number } | { ok: false; why: string }
+
 export type CheckDeps = Pick<NoteDeps, 'access' | 'agent' | 'bot' | 'roster' | 'ownMessage'> & {
   /** The topic owners record, read now (responder.ts, ownersReader). */
   readOwners: () => Promise<OwnersRead>
@@ -103,6 +119,8 @@ export type CheckDeps = Pick<NoteDeps, 'access' | 'agent' | 'bot' | 'roster' | '
   ownThread: (chat_id: string, message_id: number) => number | undefined
   /** Until when the owner has welcomed this agent into the topic, by the owner's record. */
   welcome: (owner: string, thread_id: number | undefined, agent: string) => Promise<WelcomeRead>
+  /** The breakdown watch on a topic, by the watch's own record. Asked for Werner only. */
+  signal: (chat_id: string, thread_id: number | undefined) => Promise<SignalRead>
   own: OwnPosts
   /** The post log, for a hold. */
   tee?: Tee
@@ -113,8 +131,8 @@ export type CheckDeps = Pick<NoteDeps, 'access' | 'agent' | 'bot' | 'roster' | '
 
 /** What the check found. `held` is the refusal; without it the reply goes out. */
 export type ReplyCheck = {
-  /** Why it goes: no owner or its own topic, a pointer, asked in, welcomed, or the check could not tell. `held` is this check's or work-home.ts's. */
-  why: 'open' | 'pointer' | 'asked' | 'welcome' | 'unknown' | 'held'
+  /** Why it goes: no owner or its own topic, a pointer, asked in, welcomed, Werner in a breakdown, or the check could not tell. `held` is this check's or work-home.ts's. */
+  why: 'open' | 'pointer' | 'asked' | 'welcome' | 'breakdown' | 'unknown' | 'held'
   /** The topic's owner on record, when it was read. */
   owner?: string
   held?: string
@@ -212,6 +230,26 @@ export function welcomeReader(deps: { run: OutputRunner; homes?: Record<string, 
   }
 }
 
+/** Reads the breakdown watch's record by a bounded subprocess, at most one at a time. */
+export function signalReader(deps: { run: OutputRunner; file?: string; timeoutMs?: number }): CheckDeps['signal'] {
+  const read = oneAtATime(() => deps.run(['/bin/cat', '--', deps.file ?? WATCH_FILE], deps.timeoutMs ?? ACCESS_TIMEOUT_MS, PEER_READ_MAX_CHARS))
+  return async (chat_id, thread_id) => {
+    const r = await read()
+    if (r.rc !== 0) return { ok: false, why: r.rc === 124 ? 'timed out' : `read exited ${r.rc}: ${r.stderr.trim().split('\n')[0] ?? ''}` }
+    if (r.truncated) return { ok: false, why: 'it is over 4 MB' }
+    try {
+      const watches = (JSON.parse(r.stdout) as { watches?: unknown } | null)?.watches
+      if (!watches || typeof watches !== 'object') return { ok: false, why: 'it has no watches' }
+      const key = watchKey(chat_id, thread_id)
+      if (!Object.hasOwn(watches, key)) return { ok: true }
+      const at = Date.parse(String((watches as Record<string, { window_from?: unknown } | null>)[key]?.window_from))
+      return Number.isFinite(at) ? { ok: true, at } : { ok: false, why: 'the watch on this topic has no signal time' }
+    } catch (e) {
+      return { ok: false, why: e instanceof Error ? e.message : String(e) }
+    }
+  }
+}
+
 type Event = { id?: number; at: number }
 
 /** After every one of this agent's full posts: by message id where both have one, else by time. */
@@ -236,7 +274,7 @@ export function askedIn(deps: CheckDeps, post: NotePost, owner: string, topic: s
 
   const own: OwnPost[] = [
     ...mine
-      .filter(e => e.edit !== true && e.by_bridge !== true && !pointsElsewhere({ chat_id, thread_id, text: String(e.text ?? '') }))
+      .filter(e => e.edit !== true && e.by_bridge !== true && e.in_breakdown !== true && !pointsElsewhere({ chat_id, thread_id, text: String(e.text ?? '') }))
       .map(e => ({ id: e.message_id, at: at(e) })),
     ...deps.own.get(chat_id, thread_id).filter(p => now - p.at <= RECENT_MS),
   ]
@@ -306,7 +344,18 @@ export async function checkReply(deps: CheckDeps, post: NotePost): Promise<Reply
     if (pointer) return { why: 'pointer', owner }
     if (!deps.bot()) return unknown('this bot does not know its own username yet')
 
-    const reads = await Promise.race([Promise.all([deps.recent(), deps.welcome(owner, thread_id, deps.agent)]), late])
+    const reading = Promise.all([deps.recent(), deps.welcome(owner, thread_id, deps.agent)])
+    // Rule 6, for Werner only, read beside the other two. Unread, the other ways are still asked.
+    let signal: SignalRead | undefined
+    if (deps.agent === WATCH_AGENT) {
+      reading.catch(() => {}) // It is awaited below; until then its failure is nobody's.
+      const watch = deps.signal(chat_id, thread_id).catch((err): SignalRead => ({ ok: false, why: String(err) }))
+      const read = await Promise.race([watch, late])
+      signal = read === 'late' ? { ok: false, why: `it was not read in ${bound}ms` } : read
+      if (signal.ok && signal.at !== undefined && (deps.now ?? Date.now)() - signal.at < RECENT_MS) return { why: 'breakdown', owner }
+    }
+
+    const reads = await Promise.race([reading, late])
     if (reads === 'late') return unknown(`the post logs and the welcome record were not read in ${bound}ms`)
     const [records, welcome] = reads
     const now = (deps.now ?? Date.now)()
@@ -322,6 +371,7 @@ export async function checkReply(deps: CheckDeps, post: NotePost): Promise<Reply
     }
     if (welcomed) return { why: 'welcome', owner, done: deps.own.take(chat_id, thread_id) }
     if (!welcome.ok) return unknown(`${owner}'s welcome record could not be read: ${welcome.why}`)
+    if (signal && !signal.ok) return unknown(`the breakdown watch's record could not be read: ${signal.why}`)
 
     safeTee(deps.tee, {
       ts: new Date(now).toISOString(),
@@ -336,6 +386,7 @@ export async function checkReply(deps: CheckDeps, post: NotePost): Promise<Reply
         3: `Monty asked: ${ASKED_WORDS[asked.monty]}`,
         4: `${owner} named it: ${ASKED_WORDS[asked.owner]}`,
         5: welcome.until === undefined ? 'no welcome' : 'the welcome is over',
+        ...(signal ? { 6: signal.at === undefined ? 'no breakdown watch here' : 'the newest breakdown signal is 24 hours old or more' } : {}),
       },
       text: [...post.text].slice(0, 80).join(''),
     })

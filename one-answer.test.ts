@@ -11,7 +11,7 @@ import { test, expect } from 'bun:test'
 import { mkdtempSync, mkdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { askedIn, checkReply, firstPostLine, heldText, namesAgent, namesTopic, OwnPosts, ownTopic, recentPostsReader, welcomeReader, type CheckDeps, type WelcomeRead } from './one-answer.ts'
+import { askedIn, checkReply, firstPostLine, heldText, namesAgent, namesTopic, OwnPosts, ownTopic, recentPostsReader, signalReader, welcomeReader, type CheckDeps, type SignalRead, type WelcomeRead } from './one-answer.ts'
 import { spawnOutput } from './invite-excuse.ts'
 import { runReply, type NotePost, type ReplyDeps } from './outbound.ts'
 import { OwnSent } from './own-sent.ts'
@@ -49,6 +49,7 @@ function deps(over: Over = {}): CheckDeps & { errs: string[]; holds: Array<Recor
     readOwners: async () => OWNERS,
     recent: async () => log ?? [],
     welcome: async () => ({ ok: true, until }),
+    signal: async () => ({ ok: true }),
     own: new OwnPosts(() => NOW),
     tee: e => { holds.push(e) },
     now: () => NOW,
@@ -323,6 +324,131 @@ test("one answer, open to all: the topic keeps its owner, who still answers an u
   const read = openRecord(true)
   if (!read.ok) throw new Error('owners')
   expect(ownerOf(read.record, GROUP, 1879)).toBe('Grady')
+})
+
+// --- rule 6, Werner in a breakdown --------------------------------------------------------
+
+const SEC = 1_000
+/**
+ * The watch record as bring-werner-to-a-breakdown writes it, with the fields of
+ * a watch read on maxi on 2026-12-23 that hold no text: `signals` is topic ->
+ * how long ago its newest signal was.
+ */
+const watchFile = (signals: Record<string, number>): string => {
+  const file = join(mkdtempSync(join(tmpdir(), 'watch-')), 'breakdown-watch.json')
+  writeFileSync(file, JSON.stringify({ closed: [], handled: {}, offsets: { jsonl: null, ndjson: 0 }, watches: Object.fromEntries(Object.entries(signals).map(([thread, ms]) =>
+    [`${GROUP}/${thread}`, { chat_id: GROUP, thread_id: Number(thread), id: 9600, messages: [9600, 9700], marked: ['MK_MayaBot'], signals: ['correction'], opened: ago(10 * 24 * HOUR), opening_sent: true, window_from: ago(ms), held: [], seen: [] }])) }))
+  return file
+}
+const watched = (file: string) => signalReader({ run: spawnOutput, file })
+const WERNER: Over = { agent: 'Werner', bot: () => 'MK_WernerBot', ownMessage: () => false, ownThread: () => undefined }
+const NOW_PLAYING = 532
+const there = (text = 'What is so for you?') => post(text, NOW_PLAYING)
+
+test("one answer, rule 6: Werner's posts go through while the topic's newest breakdown signal is under 24 hours old, every one, with no line", async () => {
+  const d = deps({ ...WERNER, signal: watched(watchFile({ [NOW_PLAYING]: 23 * HOUR })) })
+  for (let i = 0; i < 2; i++) expect(await checkReply(d, there())).toEqual({ why: 'breakdown', owner: 'Maya' })
+  expect([d.errs, d.holds]).toEqual([[], []])
+  // Whatever becomes of the post logs and the welcome record.
+  for (const over of [{ recent: async () => undefined }, { recent: async () => { throw new Error('logs broke') } }, { welcome: async (): Promise<WelcomeRead> => ({ ok: false, why: 'x' }) }] as Over[]) {
+    const u = deps({ ...WERNER, signal: async () => ({ ok: true, at: NOW - HOUR }), ...over })
+    expect([(await checkReply(u, there())).why, u.errs]).toEqual(['breakdown', []])
+  }
+})
+
+test('one answer, rule 6: a watch still open whose newest signal is 24 hours old or more does not let Werner through', async () => {
+  const d = deps({ ...WERNER, signal: watched(watchFile({ [NOW_PLAYING]: 25 * HOUR })) })
+  expect((await checkReply(d, there())).why).toBe('held')
+  expect((d.holds[0].failed as Record<string, string>)[6]).toBe('the newest breakdown signal is 24 hours old or more')
+  expect(await why([], { ...WERNER, signal: async () => ({ ok: true, at: NOW - RECENT_MS }) }, there())).toBe('held')
+})
+
+test('one answer, rule 6: a watch on another topic does not let Werner through', async () => {
+  const d = deps({ ...WERNER, signal: watched(watchFile({ 1660: MIN, 53: MIN, 5320: MIN })) })
+  expect((await checkReply(d, there())).why).toBe('held')
+  expect((d.holds[0].failed as Record<string, string>)[6]).toBe('no breakdown watch here')
+  expect((await checkReply(d, post())).why).toBe('breakdown')
+})
+
+test('one answer, rule 6: any other agent is held with the same watch open, and the watch is not read for it', async () => {
+  let reads = 0
+  const read = watched(watchFile({ [NOW_PLAYING]: MIN }))
+  const signal: CheckDeps['signal'] = (c, t) => { reads++; return read(c, t) }
+  for (const agent of ROSTER.filter(a => a !== 'Werner' && a !== 'Maya')) {
+    const d = deps({ agent, bot: () => `MK_${agent}Bot`, signal })
+    expect([agent, (await checkReply(d, there())).why]).toEqual([agent, 'held'])
+    expect(6 in (d.holds[0].failed as object)).toBe(false)
+  }
+  expect(reads).toBe(0)
+  expect(await why([], { ...WERNER, signal }, there())).toBe('breakdown')
+})
+
+test("one answer, rule 6: Werner's own topic, one with no owner and a short pointer never read the watch", async () => {
+  let reads = 0
+  const owners = parseOwners(JSON.stringify({ chat_id: GROUP, topics: { '1658': { name: 'Werner', owner: 'Werner' }, '532': { name: 'Now Playing', owner: 'Maya' } } }))
+  const d = deps({ ...WERNER, readOwners: async () => owners, signal: async () => { reads++; return { ok: true, at: NOW } } })
+  expect((await checkReply(d, post('x', 1658))).why).toBe('open')
+  expect((await checkReply(d, post('x', 40))).why).toBe('open')
+  expect((await checkReply(d, there(`In my topic: ${LINK}`))).why).toBe('pointer')
+  expect(reads).toBe(0)
+  expect((await checkReply(d, there())).why).toBe('breakdown')
+  expect(reads).toBe(1)
+})
+
+test('one answer, rule 6: a watch record that is missing, unreadable, late or throwing lets the reply go out with one line, once the other ways would hold it', async () => {
+  const file = watchFile({ [NOW_PLAYING]: MIN })
+  const bad = (text: string) => { const f = watchFile({}); writeFileSync(f, text); return watched(f) }
+  const cases: Array<[CheckDeps['signal'], string]> = [
+    [watched(`${file}.gone`), 'read exited 1'],
+    [bad('not json'), 'JSON'],
+    [bad('null'), 'it has no watches'],
+    [bad(JSON.stringify({ watches: { [`${GROUP}/${NOW_PLAYING}`]: { window_from: 'soon' } } })), 'no signal time'],
+    [signalReader({ run: async () => ({ rc: 0, stdout: '{', stderr: '', truncated: true }), file }), 'it is over 4 MB'],
+    [signalReader({ run: async () => ({ rc: 124, stdout: '', stderr: '', truncated: false }), file }), 'timed out'],
+    [() => new Promise<SignalRead>(() => {}), 'it was not read in 200ms'],
+    [async () => { throw new Error('watch broke') }, 'watch broke'],
+  ]
+  await Promise.all(cases.map(async ([signal, said]) => {
+    // Ways 3 and 5 are still asked, and say nothing on stderr.
+    const asked = deps({ ...WERNER, signal, timeoutMs: 200, log: [his(900, '@MK_WernerBot look', MIN, { thread_id: NOW_PLAYING })] })
+    expect([said, (await checkReply(asked, there())).why, asked.errs]).toEqual([said, 'asked', []])
+    const welcomed = deps({ ...WERNER, signal, timeoutMs: 200, until: NOW + HOUR })
+    expect([said, (await checkReply(welcomed, there())).why, welcomed.errs]).toEqual([said, 'welcome', []])
+    const d = deps({ ...WERNER, signal, timeoutMs: 200 })
+    expect((await sender(d).reply('The answer.', { message_thread_id: NOW_PLAYING })).split('\n')[0]).toBe('sent (id: 20000)')
+    expect(d.errs.length).toBe(1)
+    expect(d.errs[0]).toStartWith("telegram channel: the one-answer check could not tell, so the reply goes out: the breakdown watch's record could not be read: ")
+    expect(d.errs[0]).toContain(said)
+    expect(d.holds).toEqual([])
+  }))
+})
+
+test("one answer, rule 6: a post in a breakdown spends nothing: an ask from before it still stands when the breakdown is over", async () => {
+  const log: LogRecord[] = [his(900, '@MK_WernerBot look', HOUR, { thread_id: NOW_PLAYING })]
+  let at: number | undefined = NOW - MIN
+  const d = deps({ ...WERNER, recent: async () => log, signal: async () => ({ ok: true, at }) })
+  // The log takes each line as the bridge writes it, with the test's clock.
+  const r = sender(d, { tee: e => { log.push({ ...e, ts: ago(0), bot: 'MK_WernerBot' } as LogRecord) } })
+  for (const t of ['One.', 'Two.']) expect((await r.reply(t, { message_thread_id: NOW_PLAYING })).includes('one post')).toBe(false)
+  expect(log.slice(1).map(e => e.in_breakdown)).toEqual([true, true])
+  at = undefined
+  expect(await r.reply('Three.', { message_thread_id: NOW_PLAYING })).toContain("your one post in Maya's topic")
+  expect('in_breakdown' in log[3]).toBe(false)
+  await expect(r.reply('Four.', { message_thread_id: NOW_PLAYING })).rejects.toThrow('you have had your one answer here')
+})
+
+test('one answer, rule 6, the replay: a signal in topic 532, message 13241, seconds before: Werner goes through, and without the watch is held', async () => {
+  // Read from the post logs, the signal log and the watch record on maxi, with only the gaps kept: the check is
+  // made 5.437s after the signal. 12969, 14h39m46s before, names Werner in 532 and he had posted nothing there
+  // since, so without the watch it still buys him one post; the next is held. 13241 itself names nobody.
+  const signal = watched(watchFile({ [NOW_PLAYING]: 5.437 * SEC }))
+  const marked = his(13241, 'x', 5.525 * SEC, { thread_id: NOW_PLAYING })
+  const named = his(12969, '@MK_WernerBot x', 14 * HOUR + 39 * MIN + 46.279 * SEC, { thread_id: NOW_PLAYING })
+  const two = async (over: Over) => { const d = deps({ ...WERNER, ...over }); return [(await checkReply(d, there())).why, (await checkReply(d, there())).why] }
+  expect(await two({ log: [named, marked], signal })).toEqual(['breakdown', 'breakdown'])
+  expect(await two({ log: [marked], signal })).toEqual(['breakdown', 'breakdown'])
+  expect(await two({ log: [named, marked] })).toEqual(['asked', 'held'])
+  expect(await two({ log: [marked] })).toEqual(['held', 'held'])
 })
 
 // --- held -------------------------------------------------------------------------------

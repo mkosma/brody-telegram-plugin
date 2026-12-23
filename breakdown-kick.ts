@@ -32,7 +32,10 @@ export const WATCH_BIN = process.env.BRING_WERNER_BIN ?? join(homedir(), '.local
 /** At most one run start in this many milliseconds. */
 export const MIN_RUN_GAP_MS = 10_000
 
-/** Is a topic watched? The script keys each watch "<chat_id>/<thread_id>", with "None" for a group with no topic. */
+/** The script's key for a topic's watch: "<chat_id>/<thread_id>", with "None" for a group with no topic. */
+export const watchKey = (chat_id: string, thread_id: number | null | undefined): string => `${chat_id}/${thread_id ?? 'None'}`
+
+/** Is a topic watched? */
 export function watchOpenIn(file: string, chat_id: string, thread_id: number | null): boolean {
   let state: unknown
   try {
@@ -42,7 +45,7 @@ export function watchOpenIn(file: string, chat_id: string, thread_id: number | n
   }
   const watches = (state as { watches?: unknown } | null)?.watches
   if (!watches || typeof watches !== 'object') return false
-  return Object.prototype.hasOwnProperty.call(watches, `${chat_id}/${thread_id ?? 'None'}`)
+  return Object.prototype.hasOwnProperty.call(watches, watchKey(chat_id, thread_id))
 }
 
 /** Start one run of the script, detached and unreferenced: the bridge does not wait for it. */

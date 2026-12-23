@@ -184,6 +184,8 @@ export function outEntry(p: {
   link_preview_options?: unknown
   /** The bridge wrote this post itself (a command's answer, a failure line): it is not the agent's (one-answer.ts). */
   by_bridge?: true
+  /** Werner's post in a breakdown: it spends no answer in the topic (one-answer.ts, rule 6). */
+  in_breakdown?: true
 }): Record<string, unknown> {
   const buttons = teeButtons(p.reply_markup)
   const entry: Record<string, unknown> = {
@@ -196,6 +198,7 @@ export function outEntry(p: {
     text: p.text,
     edit: p.edit,
     ...(p.by_bridge ? { by_bridge: true } : {}),
+    ...(p.in_breakdown ? { in_breakdown: true } : {}),
     ...(buttons ? { buttons } : {}),
     keyboard: teeKeyboard(p.reply_markup),
     ...(p.rendered !== undefined ? { rendered: p.rendered, entities: p.entities ?? [] } : {}),

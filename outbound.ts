@@ -747,6 +747,7 @@ export async function runReply(
       const entries = posts.map(p => outEntry({
         chat_id, thread_id: message_thread_id, message_id: p.message_id, reply_to: p.reply_to, text: p.text, edit: false,
         reply_markup: p.reply_markup, rendered: p.rendered, entities: p.entities, link_preview_options: p.link_preview_options,
+        ...(check?.why === 'breakdown' ? { in_breakdown: true as const } : {}),
       }))
       const writeAll = () => { for (const e of entries) safeTee(deps.tee, e) }
       // Relay only a reply that went out whole, and only its text.

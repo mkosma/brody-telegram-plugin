@@ -71,7 +71,7 @@ function noteDeps(over: Partial<Deps> & { owners?: Record<string, string>; log?:
 /** The check that runs before the send, over the same bridge: what server.ts hands to replyNotes. */
 const checked = (deps: Deps, p: NotePost) => checkReply({
   access: deps.access, agent: deps.agent, bot: deps.bot, roster: deps.roster, ownMessage: deps.ownMessage, now: deps.now, stderr: deps.stderr,
-  readOwners: deps.readOwners, recent: () => deps.posts(p.chat_id, p.thread_id), welcome: async () => ({ ok: true }), ownThread: () => undefined, own: new OwnPosts(deps.now),
+  readOwners: deps.readOwners, recent: () => deps.posts(p.chat_id, p.thread_id), welcome: async () => ({ ok: true }), signal: async () => ({ ok: true }), ownThread: () => undefined, own: new OwnPosts(deps.now),
 }, p)
 /** The notes of a reply as the bridge gives them: the check, then the notes. A held reply has none, and says HELD. */
 const noted = async (deps: Deps, p: NotePost): Promise<string[]> => {
@@ -442,9 +442,10 @@ async function until<T>(probe: () => T | undefined | false, ms = 15_000): Promis
  * (thread -> agent); the stub tail-fleet-posts prints `posts`, one record a
  * line, or runs `tailScript` instead.
  */
-async function startBridge(stub: ReturnType<typeof startStub>, o: { groups: Record<string, GroupPolicy>; owners?: Record<string, string>; ownersText?: string; posts?: object[]; tailScript?: string; env?: Record<string, string> }) {
+async function startBridge(stub: ReturnType<typeof startStub>, o: { groups: Record<string, GroupPolicy>; owners?: Record<string, string>; ownersText?: string; posts?: object[]; tailScript?: string; env?: Record<string, string>; /** Whose bridge, when not Grady's. */ me?: string }) {
   const home = mkdtempSync(join(tmpdir(), 'notes-e2e-'))
-  const state = join(home, `telegram-${ME.toLowerCase()}`)
+  const me = o.me ?? ME
+  const state = join(home, `telegram-${me.toLowerCase()}`)
   mkdirSync(state)
   mkdirSync(join(home, 'bin'))
   mkdirSync(join(home, 'maya', 'state'), { recursive: true })
@@ -461,7 +462,7 @@ async function startBridge(stub: ReturnType<typeof startStub>, o: { groups: Reco
     env: {
       PATH: `${join(home, 'bin')}:${process.env.PATH ?? '/usr/bin:/bin'}`,
       HOME: home,
-      AGENT_CLASS: ME,
+      AGENT_CLASS: me,
       TELEGRAM_STATE_DIR: state,
       TELEGRAM_BOT_TOKEN: TOKEN,
       TELEGRAM_CHANNEL_ROLE: 'poll',
@@ -569,6 +570,22 @@ test("end to end, one answer: in another agent's topic a reply is held until Mon
   expect(await bridge.reply({ message_thread_id: 41, text: 'Welcomed.' })).toMatch(/^sent \(id: \d+\)$/)
   expect(await bridge.reply({ message_thread_id: 41, text: 'Again.' })).toMatch(/^sent \(id: \d+\)$/)
   expect(out()).toEqual(['Mine.', 'In my topic: https://t.me/c/4286764447/40/5001', 'I think so.', 'No.', 'Welcomed.', 'Again.'])
+  bridge.kill()
+})
+
+test("end to end, one answer: Werner's bridge reads the breakdown watch beside the post logs: a fresh signal lets each reply through and marks it, an old one does not", async () => {
+  const stub = startStub()
+  const bridge = await startBridge(stub, { me: 'Werner', groups: groupsOpenIn('40', '41'), owners: { '40': 'Werner', '41': 'Maya' }, env: { BRING_WERNER_BIN: '/usr/bin/true' } })
+  const tee = join(bridge.home, 'tee')
+  mkdirSync(tee, { recursive: true })
+  const signal = (ms: number) => writeFileSync(join(tee, 'breakdown-watch.json'), JSON.stringify({ watches: { [`${GROUP}/41`]: { window_from: new Date(Date.now() - ms).toISOString() } } }))
+  signal(25 * 60 * 60_000)
+  expect(await bridge.reply({ message_thread_id: 41, text: 'Late.' })).toStartWith("reply failed: This is Maya's topic")
+  signal(5_000)
+  expect(await bridge.reply({ message_thread_id: 41, text: 'First.' })).toMatch(/^sent \(id: \d+\)$/)
+  expect(await bridge.reply({ message_thread_id: 41, text: 'Second.' })).toMatch(/^sent \(id: \d+\)$/)
+  const lines = readFileSync(join(tee, `${BOT}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  expect(lines.map(e => [e.dir, e.text, e.in_breakdown])).toEqual([['held', 'Late.', undefined], ['out', 'First.', true], ['out', 'Second.', true]])
   bridge.kill()
 })
 

@@ -63,7 +63,7 @@ import { SentPosts, loggedPost, filePinStore, runPinMessage, runUnpinMessage, ru
 import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostLogLines, appendSettleLog, SETTLE_SWEEP_MS, type SettleDeps } from './settle.ts'
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
-import { checkReply, OwnPosts, recentPostsReader, welcomeReader, type CheckDeps } from './one-answer.ts'
+import { checkReply, OwnPosts, recentPostsReader, signalReader, welcomeReader, type CheckDeps } from './one-answer.ts'
 import { checkWorkHome, HeldWork, workHomesPath, workHomesReader, type WorkDeps } from './work-home.ts'
 import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
@@ -880,6 +880,7 @@ const checkDeps: CheckDeps = {
   readOwners: ownersReader({ run: spawnOutput, ...ownersPath() }),
   recent: recentPostsReader({ run: spawnOutput }),
   welcome: welcomeReader({ run: spawnOutput }),
+  signal: signalReader({ run: spawnOutput }),
   own: new OwnPosts(),
   tee,
 }
