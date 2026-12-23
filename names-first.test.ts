@@ -71,12 +71,25 @@ test('name first: in a topic with no owner when another agent posted there in th
   expect(await named([bots('Vera', 41, HOUR), bots('Vera', NOBODYS, HOUR, { chat_id: '-100999' })])).toBe(false)
 })
 
-test("name first: in the agent's own topic only when another agent posted there in the last hour", async () => {
+test("name first: in the agent's own topic only when the last agent to post there, in the last hour, was another", async () => {
   for (const mine of [OWN, OPEN]) {
     expect(await named([], mine)).toBe(false)
     expect(await named([bots('Vera', mine, OWN_TOPIC_MS - MIN)], mine)).toBe(true)
     expect(await named([bots('Vera', mine, OWN_TOPIC_MS + MIN)], mine)).toBe(false)
+    // The owner's own next post goes without it, and the next visit brings it back.
+    const visited = [bots('Vera', mine, 9 * MIN), bots('Grady', mine, 8 * MIN)]
+    expect(await named(visited, mine)).toBe(false)
+    expect(await named([...visited, bots('Page', mine, 7 * MIN)], mine)).toBe(true)
+    // What does not count as a post does not count as the last one either, whoever's it is.
+    for (const o of [{ edit: true }, { by_bridge: true }]) {
+      expect(await named([bots('Vera', mine, 9 * MIN), bots('Grady', mine, 8 * MIN, o)], mine)).toBe(true)
+      expect(await named([...visited, bots('Page', mine, 7 * MIN, o)], mine)).toBe(false)
+    }
+    // His post between them changes nothing.
+    expect(await named([bots('Vera', mine, 9 * MIN), bots('Vera', mine, 8 * MIN, { dir: 'in', from_id: '111' })], mine)).toBe(true)
   }
+  // Only there: in a topic with no owner the agent's own last post does not take the name away.
+  expect(await named([bots('Vera', NOBODYS, 9 * MIN), bots('Grady', NOBODYS, 8 * MIN)])).toBe(true)
 })
 
 test("name first: this bot's own posts, his, a tap, an edit and a line a bridge wrote are not another agent talking", () => {
@@ -305,10 +318,10 @@ test('name first: an edit keeps the name of a message that opens with it, and ne
 async function gained(): Promise<Array<{ id: number; topic: string; by: string; own: boolean }>> {
   const owners = parseOwners(JSON.stringify({ chat_id: GROUP, topics: Object.fromEntries(Object.entries(replay.owners).map(([t, owner]) => [t, { owner }])) }))
   const out = []
-  for (const [id, topic, by, opens, gap] of replay.replies as Array<[number, string, string, number, number | null]>) {
+  for (const [id, topic, by, opens, gap, since] of replay.replies as Array<[number, string, string, number, number | null, number]>) {
     if (opens) continue
     const thread_id = topic === 'general' ? undefined : Number(topic)
-    const log = gap === null ? [] : [bots(by === 'Vera' ? 'Page' : 'Vera', thread_id ?? null, gap * MIN)]
+    const log = gap === null ? [] : [bots(by === 'Vera' ? 'Page' : 'Vera', thread_id ?? null, gap * MIN), ...(since ? [bots(by, thread_id ?? null, (gap * MIN) / 2)] : [])]
     const name = await nameFor(deps({ agent: by, bot: () => `MK_${by}Bot`, readOwners: async () => owners, log }), post(thread_id))
     if (name) out.push({ id, topic, by, own: (replay.owners as Record<string, string>)[topic] === by })
   }
@@ -325,7 +338,7 @@ test('name first, the replay: seven days of real replies, how many would have ga
 
 test("name first, the replay fixture holds no text of anybody's", () => {
   for (const r of replay.replies) {
-    expect(r.length).toBe(5)
-    expect(typeof r[0] === 'number' && /^(\d+|general)$/.test(String(r[1])) && /^[A-Z][a-z]+$/.test(String(r[2])) && (r[3] === 0 || r[3] === 1) && (r[4] === null || Number.isInteger(r[4]))).toBe(true)
+    expect(r.length).toBe(6)
+    expect(typeof r[0] === 'number' && /^(\d+|general)$/.test(String(r[1])) && /^[A-Z][a-z]+$/.test(String(r[2])) && (r[3] === 0 || r[3] === 1) && (r[4] === null || Number.isInteger(r[4])) && (r[5] === 0 || r[5] === 1)).toBe(true)
   }
 })
