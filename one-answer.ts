@@ -76,7 +76,7 @@ import type { OutputRunner } from './invite-excuse.ts'
 import type { NotePost } from './outbound.ts'
 import { parsePeerRecords, PEER_READ_MAX_CHARS, TAIL_FLEET_POSTS_BIN, topicKey } from './peer-posts.ts'
 import { isGroupChatId, safeTee, type Tee } from './post-log.ts'
-import { inTopic, isPost, pointsElsewhere, RECENT_MS, summons, type LogRecord, type NoteDeps } from './post-notes.ts'
+import { inTopic, isPointer, isPost, pointsElsewhere, RECENT_MS, summons, type LogRecord, type NoteDeps } from './post-notes.ts'
 import { ACCESS_TIMEOUT_MS, oneAtATime, openToAll, ownerOf, type Owners, type OwnersRead } from './responder.ts'
 import { botAgent } from './tag-relay.ts'
 
@@ -324,7 +324,7 @@ export async function checkReply(deps: CheckDeps, post: NotePost): Promise<Reply
   // An agent with no verified name cannot be told apart from the owner.
   if (!isGroupChatId(post.chat_id) || !/^[A-Za-z][A-Za-z0-9]*$/.test(deps.agent)) return { why: 'open' }
   const { chat_id, thread_id } = post
-  const pointer = !post.files && pointsElsewhere(post)
+  const pointer = isPointer(post)
   const bound = deps.timeoutMs ?? ACCESS_TIMEOUT_MS
   let owner: string | undefined
   const unknown = (why: string): ReplyCheck => {

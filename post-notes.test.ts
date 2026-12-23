@@ -620,3 +620,26 @@ test("end to end, name: where another agent talks the bridge puts the name first
   expect(other.stderr()).toContain('goes out without the name: the post logs could not be read')
   other.kill()
 })
+
+test("points-elsewhere: a caller outside the bridge gets the gate's own answer for each post, in order, and a line that is no post stops it", async () => {
+  const posts: NotePost[] = [
+    post(40, 'See https://t.me/c/4286764447/1656/13001'),
+    post(40, 'One.\nhttps://t\\.me/c/4286764447/1656/13001 and https://t.me/c/4286764447/39/7'),
+    post(40, 'One.\nTwo.\nhttps://t.me/c/4286764447/1656/13001'),
+    post(40, 'Back here: https://t.me/c/4286764447/40/5'),
+    post(undefined, 'General is topic 1: https://t.me/c/4286764447/1/5'),
+    post(40, 'https://t.me/c/4286764447/13001'),
+    { ...post(40, 'https://t.me/c/4286764447/1656/13001'), files: 1 },
+  ]
+  const ask = async (lines: string[]) => {
+    const p = Bun.spawn(['bun', join(import.meta.dir, 'points-elsewhere.ts')], { stdin: new Blob([lines.join('\n') + '\n']), stdout: 'pipe', stderr: 'pipe' })
+    const out = await new Response(p.stdout).text()
+    return { rc: await p.exited, rows: out.split('\n').filter(Boolean).map(l => JSON.parse(l)) }
+  }
+  const got = await ask(posts.map(p => JSON.stringify({ ...p, thread_id: p.thread_id ?? null })))
+  expect(got.rc).toBe(0)
+  expect(got.rows.map(r => r.pointer)).toEqual([true, true, false, false, false, false, false])
+  expect(got.rows.map(r => r.pointer)).toEqual(await Promise.all(posts.map(async p => (await checked(noteDeps({ owners: { '40': 'Maya', general: 'Maya' } }), p)).why === 'pointer')))
+  expect(got.rows[1].targets).toEqual([{ chat: '4286764447', thread: 1656, message: 13001 }, { chat: '4286764447', thread: 39, message: 7 }])
+  expect((await ask(['{"chat_id": 5}'])).rc).toBe(1)
+})

@@ -119,15 +119,25 @@ export const TOPIC_LINK = /t\\?\.me\/c\/(\d+)\/(\d+)(?:\/(\d+))?/g
  * with a single number names a message and no topic, so it is no proof of
  * another topic. General is topic 1 in a link.
  */
-export function pointsElsewhere(post: NotePost): boolean {
-  if (post.text.split('\n').filter(l => l.trim()).length > 2) return false
+export const pointsElsewhere = (post: NotePost): boolean => targetsElsewhere(post).length > 0
+
+/** The gate's rule 2 (one-answer.ts): that, and no file. `tail-fleet-posts --page-notes` asks it too, through points-elsewhere.ts. */
+export const isPointer = (post: NotePost): boolean => !post.files && pointsElsewhere(post)
+
+/** What a link points at: the chat's bare id, the topic, and the message. */
+export type LinkTarget = { chat: string; thread: number; message: number }
+
+/** The other topics that a reply of at most two lines links to, in order; none for a longer one. */
+export function targetsElsewhere(post: NotePost): LinkTarget[] {
+  if (post.text.split('\n').filter(l => l.trim()).length > 2) return []
   const here = String(post.thread_id ?? 1)
   const chat = post.chat_id.replace(/^-100/, '')
+  const targets: LinkTarget[] = []
   for (const m of post.text.matchAll(TOPIC_LINK)) {
     if (m[3] === undefined) continue
-    if (m[1] !== chat || m[2] !== here) return true
+    if (m[1] !== chat || m[2] !== here) targets.push({ chat: m[1], thread: Number(m[2]), message: Number(m[3]) })
   }
-  return false
+  return targets
 }
 
 /**

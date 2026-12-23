@@ -118,6 +118,8 @@ It is held once. The agent's next post in that topic about that work, within 30 
 
 The name goes in before the text is split and its references linked, so a reply in parts has it on the first part only, and the post log, the tag relay and the pin record hold it. A MarkdownV2 reply that fills one message to the limit goes out without it, because cutting it could cut its markup. An `edit_message` keeps the name of a message that opens with this agent's, by the post log, and never adds one. The bridge finds out beside the two checks above, within the same two seconds; for a topic with no owner and for the agent's own, that is one read of both hosts' post logs before the send. When it cannot tell, the reply goes out without the name and one line goes to stderr. Only the agent's own `reply` and `edit_message` are named: what the bridge or a script sends never is.
 
+`points-elsewhere.ts` answers rule 2 above for a caller outside the bridge: `tail-fleet-posts --page-notes` in monty-ops asks it.
+
 
 The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (id: N)` stays the first line, exactly as it was, and each note is a line after it. A note is text in the tool's result and nothing else: no note refuses, changes, delays or adds to a post, the notes are asked for after the whole reply has gone out, the result waits on them for two seconds at most, and any failure in them leaves the plain result. There are none on a private chat.
 

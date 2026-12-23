@@ -124,7 +124,8 @@ through, and going out when it cannot tell, in work-home.ts.
 Extended for BRIEF-names-first-and-pages-notes-2026-12-22, part 1 (ids NF*):
 where several agents talk the bridge puts the agent's name at the head of its
 reply, once and before the text is split, and an edit keeps it, in
-names-first.ts and outbound.ts.
+names-first.ts and outbound.ts. PE1 is part 2: `tail-fleet-posts --page-notes`
+asks the gate's own test for a pointer, through points-elsewhere.ts.
 
 Each revert is applied to a COPY of this tree in a temp dir (node_modules is
 symlinked in), never to the tree itself. A revert whose text is not found
@@ -2013,12 +2014,12 @@ REVERTS = [
      '',
      'owner: left out for at most two lines with a link to another topic, and the post logs are not read for it'),
     ('NO11', 'at most two lines', 'post-notes.ts',
-     "  if (post.text.split('\\n').filter(l => l.trim()).length > 2) return false\n",
+     "  if (post.text.split('\\n').filter(l => l.trim()).length > 2) return []\n",
      '',
      'owner: left out for at most two lines with a link to another topic, and the post logs are not read for it'),
     ('NO12', 'another topic', 'post-notes.ts',
-     '    if (m[1] !== chat || m[2] !== here) return true',
-     '    return true',
+     '    if (m[1] !== chat || m[2] !== here) targets.push(',
+     '    targets.push(',
      'owner: left out for at most two lines with a link to another topic, and the post logs are not read for it'),
     ('NO15', 'never a partial list', 'post-notes.ts',
      '    if (r.rc !== 0 || r.truncated) return undefined\n',
@@ -2045,7 +2046,7 @@ REVERTS = [
      '',
      'one answer, rule 2: at most two lines with a link to another topic, for every agent alike, and no file'),
     ('OA4', 'rule 2, a file', 'one-answer.ts',
-     '  const pointer = !post.files && pointsElsewhere(post)',
+     '  const pointer = isPointer(post)',
      '  const pointer = pointsElsewhere(post)',
      'one answer, rule 2: at most two lines with a link to another topic, for every agent alike, and no file'),
     ('OA5', 'rule 3', 'one-answer.ts',
@@ -2516,6 +2517,10 @@ REVERTS = [
      'return post && { agent: ACCESS_AGENT, text: post.text }',
      'return undefined',
      'end to end, name: where another agent talks the bridge puts the name first, once; an edit keeps it, by the post log; and alone with him, or with the logs unreadable, it adds none'),
+    ('PE1', 'one test for a pointer', 'points-elsewhere.ts',
+     'pointer: isPointer(post)',
+     'pointer: targetsElsewhere(post).length > 0',
+     "points-elsewhere: a caller outside the bridge gets the gate's own answer for each post, in order, and a line that is no post stops it"),
     ('NF26', 'the replay', 'names-first.ts',
      'export const OWN_TOPIC_MS = 60 * 60 * 1000\n',
      'export const OWN_TOPIC_MS = 45 * 60 * 1000\n',
