@@ -30,6 +30,7 @@ import { basename, extname, join } from 'path'
 import { InputFile } from 'grammy'
 import type { ReplyCheck } from './one-answer.ts'
 import { isGroupChatId, outEntry, safeTee, type Tee } from './post-log.ts'
+import type { QuestionCheck } from './question-line.ts'
 import type { RelayOutcome, RelayRequest } from './tag-relay.ts'
 
 // --- 1. THE PRIVATE-CHAT GATE ---------------------------------------------------------
@@ -482,6 +483,14 @@ export type ReplyDeps = {
    * throwing, the result is the plain sent line. It is handed what `check` found.
    */
   notes?: (post: NotePost, check?: ReplyCheck) => Promise<string[]> | string[]
+  /**
+   * Does this reply ask Monty something, and does it say what happens without
+   * an answer (question-line.ts)? Asked first, of the tool's own arguments. A
+   * `held` is the tool's error, `line` goes on the end of the text, and `sent`
+   * gives the lines for the result. Absent or throwing, the reply goes out as
+   * it is: a server.ts that started before the rule hands none.
+   */
+  question?: (args: Record<string, unknown>) => Promise<QuestionCheck>
 }
 
 /** A reply, as the check and the notes are asked about it: the text is the agent's own, and `files` is how many it carries. */
@@ -519,7 +528,7 @@ export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeou
 }
 
 /** What the check says of this reply or edit, or undefined where there is none. A check that throws holds nothing. */
-async function checkFor<P>(check: ((post: P) => Promise<ReplyCheck>) | undefined, post: P, failed = 'the one-answer check failed, so the reply goes out'): Promise<ReplyCheck | undefined> {
+async function checkFor<P, R = ReplyCheck>(check: ((post: P) => Promise<R>) | undefined, post: P, failed = 'the one-answer check failed, so the reply goes out'): Promise<R | undefined> {
   try {
     return await check?.(post)
   } catch (err) {
@@ -595,6 +604,14 @@ export function chunk(text: string, limit: number, mode: 'length' | 'newline'): 
   return out
 }
 
+/** The chunks of a text with one more line at its end. The line is never cut: where it does not fit, it is a chunk of its own. */
+export function chunkWithLine(text: string, line: string | undefined, limit: number, mode: 'length' | 'newline'): string[] {
+  const chunks = chunk(text, limit, mode)
+  if (line === undefined) return chunks
+  const last = `${chunks[chunks.length - 1]}\n\n${line}`
+  return last.length <= limit ? [...chunks.slice(0, -1), last] : [...chunks, ...chunk(line, limit, mode)]
+}
+
 /** The links file, or undefined: a reader that throws links no items and fails no send. */
 async function readLinks(links: ReplyDeps['links']): Promise<HuddleLinks | undefined> {
   try { return await links?.() } catch { return undefined }
@@ -636,14 +653,17 @@ export async function runReply(
     }
   }
 
+  const question = await checkFor(deps.question, args, 'the question check failed, so the reply goes out')
+  if (question?.held !== undefined) throw new Error(question.held)
+
   const access = deps.loadAccess()
   const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
   const mode = access.chunkMode ?? 'length'
   const replyMode = access.replyToMode ?? 'first'
-  const chunks = chunk(text, limit, mode)
+  const chunks = chunkWithLine(text, question?.line, limit, mode)
   // His items and issue references become links here (part 2). The log, the
   // relay and the pin record keep the text the agent wrote.
-  const linked = linkChunks(text, chunks, await readLinks(deps.links), parseMode !== undefined, MAX_CHUNK_LIMIT)
+  const linked = linkChunks(question?.line === undefined ? text : `${text}\n\n${question.line}`, chunks, await readLinks(deps.links), parseMode !== undefined, MAX_CHUNK_LIMIT)
   const sentIds: number[] = []
   const posts: SentPost[] = []
 
@@ -777,7 +797,8 @@ export async function runReply(
       : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
   // The sent line stays the first line, exactly as it was; a note is a line after it.
   const notes = await notesFor(deps.notes, post, NOTES_TIMEOUT_MS, check)
-  return { content: [{ type: 'text', text: [result, ...notes].join('\n') }] }
+  const waits = await checkFor(question?.sent, sentIds, 'recording what the post says is stopped failed (post unaffected)') ?? []
+  return { content: [{ type: 'text', text: [result, ...waits, ...notes].join('\n') }] }
 }
 
 export type ReactApi = {

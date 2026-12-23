@@ -64,6 +64,7 @@ import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostL
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
 import { checkReply, OwnPosts, recentPostsReader, welcomeReader, type CheckDeps } from './one-answer.ts'
+import { BECAUSE, checkQuestion, fileAskQueue, QUEUE_SWEEP_MS, STOPPED_MAX, sweepAskQueue, type QuestionDeps } from './question-line.ts'
 import { checkWorkHome, HeldWork, workHomesPath, workHomesReader, type WorkDeps } from './work-home.ts'
 import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
@@ -642,6 +643,19 @@ const answered = (from: number | string | undefined, chat_id: string | number | 
   void releaseOnAnswer(pinDeps, { chat_id: String(chat_id), message_id, how })
 }
 
+const STOPPED_SCHEMA = {
+  type: 'object',
+  properties: {
+    act: { type: 'string', description: 'The one step that is stopped, in plain words he reads' },
+    because: { type: 'array', items: { type: 'string', enum: Object.keys(BECAUSE) }, description: 'Why it is his call: one or two' },
+    his_words: { type: 'string', description: 'What he already said about it: the t.me/c link to HIS message (checked), a WIP or Memex commit ("WIP 1a2b3c4"), or "searched: <where you looked>". Not shown to him.' },
+    also_waiting: { type: 'string', description: 'Anyone else waiting on his answer. Shown.' },
+    document: { type: 'string', description: 'The path, when the question is about a document. Not shown.' },
+    recommendation: { type: 'string', description: 'Your recommended answer, for the wait. Not shown.' },
+  },
+  required: ['act', 'because', 'his_words'],
+}
+
 const TOOLS = {
   tools: [
     {
@@ -713,6 +727,18 @@ const TOOLS = {
           rows_are_separate_questions: {
             type: 'boolean',
             description: 'True when each row of reply_markup is its own question: a tap freezes only its row and the other rows keep working.',
+          },
+          without_answer: {
+            type: 'object',
+            description: 'Required when the post asks Monty something: it has a callback button, or a question mark in your own words. Say what happens if he does not answer; the bridge writes the line at the end of the post. nothing_waits alone, or doing, or stopped, or doing and stopped together. Silence is never a yes: money, his name and anything hard to undo are stopped.',
+            properties: {
+              doing: { type: 'string', description: 'What you are doing now, already under way and can be undone. The post ends "I\'m doing <this> now. Tell me if you want it changed."' },
+              nothing_waits: { type: 'boolean', description: 'true when nothing depends on his answer. Logged, and not shown to him.' },
+              stopped: {
+                description: `What is stopped until he answers: one, or a list of at most ${STOPPED_MAX}. The post ends "Stopped until you answer: <act>, because <why>." The bridge opens your wait on Monty from it, or updates the one on the ask you reply to, and it is on Page's list.`,
+                anyOf: [STOPPED_SCHEMA, { type: 'array', items: STOPPED_SCHEMA, maxItems: STOPPED_MAX }],
+              },
+            },
           },
           files: {
             type: 'array',
@@ -894,6 +920,17 @@ const workDeps: WorkDeps = {
   tee,
 }
 
+// A post that asks him says what happens without an answer (question-line.ts).
+// Asked here and not in outbound.ts, so the rule and the argument it wants load together.
+const questionDeps: QuestionDeps = {
+  agent: ACCESS_AGENT,
+  roster: readRoster,
+  run: spawnOutput,
+  queue: fileAskQueue(join(STATE_DIR, 'waits-to-record.json')),
+  tell: (subject, body) => spawnRunner(['dispatch', 'send', '--to', `agent:${ACCESS_AGENT}`, '--from', ACCESS_AGENT, '--tier', '2', '--subject', subject, '--body', '-'], body, 20_000),
+  tee,
+}
+
 // The arguments of reply or edit_message with their keyboard checked and, for
 // separate questions, marked (button-state.ts). Throws for a bad callback_data.
 const withCheckedKeyboard = (args: Record<string, unknown>): Record<string, unknown> => args.reply_markup
@@ -922,7 +959,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // here, and a bad callback_data refuses the reply before anything is sent.
         const replyArgs = withCheckedKeyboard(args)
         return await runReply(
-          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkWorkHome(workDeps, p, () => checkReply(checkDeps, p)), notes: (p, found) => replyNotes(noteDeps, p, found) },
+          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkWorkHome(workDeps, p, () => checkReply(checkDeps, p)), notes: (p, found) => replyNotes(noteDeps, p, found), question: a => checkQuestion(questionDeps, a) },
           replyArgs,
         )
       }
@@ -2232,6 +2269,9 @@ void (async () => {
   }
   settleSweep()
   setInterval(settleSweep, SETTLE_SWEEP_MS).unref()
+  // The waits the store did not take when their post went out (question-line.ts).
+  void sweepAskQueue(questionDeps)
+  setInterval(() => { void sweepAskQueue(questionDeps) }, QUEUE_SWEEP_MS).unref()
   for (let attempt = 1; ; attempt++) {
     try {
       await bot.start({

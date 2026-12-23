@@ -610,7 +610,7 @@ test('end to end, pin: ask, pin, and his reply unpins it; his thumbs-up and his 
   const stub = startStub()
   const bridge = await startBridge(stub)
   const ask = async () => {
-    const sent = await bridge.call('reply', { chat_id: GROUP, text: QUESTION, message_thread_id: 40, reply_markup: { inline_keyboard: [[{ text: 'Tonight', callback_data: 'x:tonight', style: 'success' }, { text: 'Monday', callback_data: 'x:monday', style: 'primary' }]] } })
+    const sent = await bridge.call('reply', { chat_id: GROUP, text: QUESTION, message_thread_id: 40, without_answer: { nothing_waits: true }, reply_markup: { inline_keyboard: [[{ text: 'Tonight', callback_data: 'x:tonight', style: 'success' }, { text: 'Monday', callback_data: 'x:monday', style: 'primary' }]] } })
     const id = Number(/id: (\d+)/.exec(sent.content[0].text)![1])
     const pinned = await bridge.call('pin_message', { chat_id: GROUP, message_id: String(id) })
     expect(pinned.isError).toBeUndefined()
@@ -654,7 +654,7 @@ test('end to end, pin: a bot without can_pin_messages gets an error naming the r
   const stub = startStub()
   stub.answers.pinChatMessage = () => ({ status: 400, body: { ok: false, error_code: 400, description: 'Bad Request: not enough rights to manage pinned messages in the chat' } })
   const bridge = await startBridge(stub)
-  const sent = await bridge.call('reply', { chat_id: GROUP, text: QUESTION, message_thread_id: 40 })
+  const sent = await bridge.call('reply', { chat_id: GROUP, text: QUESTION, message_thread_id: 40, without_answer: { nothing_waits: true } })
   const id = /id: (\d+)/.exec(sent.content[0].text)![1]
   const r = await bridge.call('pin_message', { chat_id: GROUP, message_id: id })
   expect(r.isError).toBe(true)
@@ -710,7 +710,7 @@ const QUESTIONS_KB = [
   [{ text: 'Yes, add to FLEET.md', callback_data: 'vera-fleetmd-drive-rule-yes', style: 'success' }, { text: 'No', callback_data: 'vera-fleetmd-drive-rule-no', style: 'danger' }],
 ]
 async function askTwo(bridge: Awaited<ReturnType<typeof startBridge>>, stub: ReturnType<typeof startStub>, separate: boolean, keyboard: object[][] = QUESTIONS_KB) {
-  const res = await bridge.call('reply', { chat_id: GROUP, text: 'Two questions', message_thread_id: 40, reply_markup: { inline_keyboard: keyboard }, ...(separate ? { rows_are_separate_questions: true } : {}) })
+  const res = await bridge.call('reply', { chat_id: GROUP, text: 'Two questions', message_thread_id: 40, without_answer: { nothing_waits: true }, reply_markup: { inline_keyboard: keyboard }, ...(separate ? { rows_are_separate_questions: true } : {}) })
   expect(res.isError).toBeUndefined()
   const id = Number(/id: (\d+)/.exec(res.content[0].text)![1])
   const body = stub.of('sendMessage').at(-1)!.body

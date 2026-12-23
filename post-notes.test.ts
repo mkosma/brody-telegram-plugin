@@ -643,3 +643,25 @@ test('end to end, name: in a topic with no owner where another bot posted, a rep
   expect(stub.of('sendMessage').map(c => c.body.text)).toEqual(['The build is green.', 'Grady: the build is green.', 'The build is green.', 'The build is green.'])
   bridge.kill()
 })
+
+test('end to end, question: a post that asks is refused bare, sent with its line, and opens its wait; an edit is not asked', async () => {
+  const stub = startStub()
+  const bridge = await startBridge(stub, { groups: groupsOpenIn('40'), owners: { '40': ME } })
+  const calls = join(bridge.home, 'store.calls')
+  writeFileSync(join(bridge.home, 'bin', 'promise-store'), `#!/bin/sh\necho "$*" >> "${calls}"\n`)
+  chmodSync(join(bridge.home, 'bin', 'promise-store'), 0o755)
+
+  expect(await bridge.reply({ message_thread_id: 40, text: 'Send it?' })).toStartWith('reply failed: This post asks Monty something')
+  expect(await bridge.reply({ message_thread_id: 40, text: 'Go.', reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: 'yes' }]] } })).toStartWith('reply failed: This post asks Monty something')
+  expect(stub.of('sendMessage')).toEqual([])
+  expect(await bridge.reply({ message_thread_id: 40, text: 'Send it?', without_answer: { stopped: { act: 'the letter', because: ['his name'], his_words: 'searched: the post log' } } })).toMatch(/^sent \(id: 5000\)\nopened your wait \d{8}T\d{6}Z-W\d{2} on Monty, on Page's list$/)
+  expect(stub.of('sendMessage').map(c => c.body.text)).toEqual(['Send it?\n\nStopped until you answer: the letter, because it goes out in your name.'])
+  const ran = readFileSync(calls, 'utf8').trim().split('\n')
+  expect(ran[0]).toBe('check-his-words searched: the post log')
+  // The bridge reads the waits for its own sweeps too, so the open is found, not counted from the end.
+  expect(ran.filter(l => l.startsWith('open ')).length).toBe(1)
+  expect(await bridge.edit({ message_id: '5000', text: 'Send it now?' })).toStartWith('edited (id: 5000)')
+  const tee = readFileSync(join(bridge.home, 'tee', `${BOT}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  expect(tee.filter(e => e.type === 'ask').map(e => [e.dir, e.sent_as, e.choice])).toEqual([['ask', 5000, 'stopped']])
+  bridge.kill()
+})
