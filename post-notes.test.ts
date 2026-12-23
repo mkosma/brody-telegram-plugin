@@ -504,6 +504,11 @@ async function startBridge(stub: ReturnType<typeof startStub>, o: { groups: Reco
       send({ jsonrpc: '2.0', id: mine, method: 'tools/call', params: { name: 'reply', arguments: { chat_id: GROUP, text: 'Done.', ...args } } })
       return ((await until(() => lines().find(m => m.id === mine))).result as { content: Array<{ text: string }> }).content[0].text
     },
+    edit: async (args: Record<string, unknown>) => {
+      const mine = ++id
+      send({ jsonrpc: '2.0', id: mine, method: 'tools/call', params: { name: 'edit_message', arguments: { chat_id: GROUP, ...args } } })
+      return ((await until(() => lines().find(m => m.id === mine))).result as { content: Array<{ text: string }> }).content[0].text
+    },
     kill: () => p.kill('SIGKILL'),
   }
 }
@@ -587,6 +592,39 @@ test("end to end, one answer: an owners record or a post log that cannot be read
     expect(bridge.stderr().split('\n').filter(l => l.includes(said))).toEqual([expect.stringContaining(why)])
     bridge.kill()
   }))
+})
+
+test("end to end, work home: a reply and an edit that give another topic's work in detail are each held once, the gate speaks first, and the hold is one line that names what went out", async () => {
+  const stub = startStub()
+  const bridge = await startBridge(stub, { groups: groupsOpenIn('40', '42'), owners: { '40': ME, '41': 'Maya' } })
+  const register = (work: object[]) => writeFileSync(join(bridge.home, 'agents-checkout', 'work-homes.json'), JSON.stringify({ chat_id: GROUP, topics: ['43'], work }))
+  const tee = () => readFileSync(join(bridge.home, 'tee', `${BOT}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.dir === 'held')
+  const details = 'Alden asked for the papers:\n1. one\n2. two\n3. three\n4. four'
+  // No register, and one with no rows: nothing is held and nothing is said.
+  expect(await bridge.reply({ message_thread_id: 42, text: details })).toMatch(/^sent \(id: \d+\)$/)
+  register([])
+  expect(await bridge.reply({ message_thread_id: 42, text: details })).toMatch(/^sent \(id: \d+\)$/)
+  register([{ slug: 'alden', name: 'The Alden papers', topic: '43', topic_name: 'Papers', owner: 'Vera', home: 8800, pairs: [['Alden', 'papers']] }])
+  const held = await bridge.reply({ message_thread_id: 42, text: details })
+  expect(held).toStartWith('reply failed: This gives the details of work that has its home in another topic, so nothing was sent.')
+  expect(held).toContain("The Alden papers (Vera's): https://t.me/c/4286764447/43/8800")
+  const again = await bridge.reply({ message_thread_id: 42, text: details })
+  expect(again).toMatch(/^sent \(id: \d+\)$/)
+  const id = Number(/\d+/.exec(again)![0])
+  expect(tee().map(e => [e.check, e.thread_id, e.work, e.again_of, e.sent_as])).toEqual([['work-home', 42, ['alden'], undefined, undefined], ['work-home', 42, undefined, tee()[0].ts, id]])
+  // An edit of that message is a post here too: held once, then made. One to a line and the link is made at once.
+  const edits = () => stub.of('editMessageText').length
+  expect(await bridge.edit({ message_id: id, text: `${details}\n5. five` })).toStartWith('edit_message failed: This gives the details of work')
+  expect(edits()).toBe(0)
+  expect(await bridge.edit({ message_id: id, text: `${details}\n5. five` })).toStartWith(`edited (id: ${id})`)
+  expect(await bridge.edit({ message_id: id, text: `${details}\nhttps://t.me/c/4286764447/43/8800` })).toStartWith(`edited (id: ${id})`)
+  expect(edits()).toBe(2)
+  // In Maya's topic the one-answer check holds it, and this one says nothing.
+  const gate = await bridge.reply({ message_thread_id: 41, text: details })
+  expect(gate).toStartWith("reply failed: This is Maya's topic")
+  expect(gate).not.toContain('Alden')
+  expect(bridge.stderr()).not.toContain('work-home check')
+  bridge.kill()
 })
 
 test('end to end, name: in a topic with no owner where another bot posted, a reply is told to start with the name, and one that does is not', async () => {

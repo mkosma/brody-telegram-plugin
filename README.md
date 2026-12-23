@@ -109,6 +109,10 @@ A post in another topic names this one by its full name, when that is more than 
 
 A full post is one rule 2 would not have passed, in however many parts; an edit is none, and neither is a line the bridge wrote itself (`by_bridge` in the post log). There is no override, and sending a held reply again is held again. The post that rule 3 or 4 lets through carries one line, that it is the one post and where the next goes. When the check cannot tell (a record or the post logs unreadable, cut, or not read within two seconds, or anything throwing), the reply goes out and one line goes to stderr. A reply into another agent's topic waits for one read of both hosts' post logs; one into a topic with no owner does not. `tail-fleet-posts --holds` lists what was held, on both hosts.
 
+**Work has one home** (`work-home.ts`). After that check, and before an `edit_message`, the bridge reads the register of open work (`agents/topics/work-homes.json` in the agents repo, one row per piece of work, written only by `record-work-home` in monty-ops). A post is held when, for one open row, it is outside the work's own topic, has both words of one of the row's pairs, has no link to the topic or the home message, and carries at least four signs of detail: each numbered or bulleted line, each dollar amount, and each "missing", "still needs", "statements" or "balance" is one. The error names the work, its owner and the home link, or says who writes the home message first.
+
+It is held once. The agent's next post in that topic about that work, within 30 minutes, goes through whatever its text. An edit of a home message is never held. With no open row the check does nothing, and when it cannot tell (the register unreadable or slow, or anything throwing) the post goes out with one line on stderr. The two checks share one two-second bound. Only the agent's own `reply` and `edit_message` are checked, so a P0 alert, which `notify-monty.sh` sends straight to Telegram, never is. `tail-fleet-posts --holds` says which check held a post and whether the agent then sent it again.
+
 The result of `reply` tells the agent where it posted (`post-notes.ts`). `sent (id: N)` stays the first line, exactly as it was, and each note is a line after it. A note is text in the tool's result and nothing else: no note refuses, changes, delays or adds to a post, the notes are asked for after the whole reply has gone out, the result waits on them for two seconds at most, and any failure in them leaves the plain result. There are none on a private chat.
 
 - In a topic where this bot hears only tagged posts, the note says his typed answer will reach the agent only as a reply to that message or with its name in it. Presence is this bot's own access, decided by the function its gate uses. The line on an agent's one post in another agent's topic stands in its place.
@@ -126,7 +130,7 @@ The server does not import `outbound.ts` at launch. It loads it through `outboun
 
 - The private-chat gate: the refusal, its wording and the table of named exemptions.
 - Reference links: which references become links, the short repo names, and where nothing is linked.
-- The send path of `reply`, `react` and `edit_message`: the format, the chunks, the copy-button check, the refusal of a reply the one-answer check held, and what goes to the post log and the tag relay. The check itself is in `one-answer.ts` and needs a restart.
+- The send path of `reply`, `react` and `edit_message`: the format, the chunks, the copy-button check, the refusal of a post a check held, and what goes to the post log and the tag relay. The checks themselves are in `one-answer.ts` and `work-home.ts` and need a restart.
 
 `pin_message`, `unpin_message` and the forum-topic tools are not in that file, and the gate they call is, so a change to the gate is live for them too.
 

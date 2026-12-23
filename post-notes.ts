@@ -128,7 +128,7 @@ export function summons(deps: Pick<NoteDeps, 'bot' | 'ownMessage' | 'roster' | '
 }
 
 /** A t.me/c link, as plain text or with MarkdownV2's escaped dot: the chat's bare id, then one or two numbers. */
-const TOPIC_LINK = /t\\?\.me\/c\/(\d+)\/(\d+)(?:\/(\d+))?/g
+export const TOPIC_LINK = /t\\?\.me\/c\/(\d+)\/(\d+)(?:\/(\d+))?/g
 
 /**
  * Is this reply at most two lines with a link to another topic? A link with a

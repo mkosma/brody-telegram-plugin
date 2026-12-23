@@ -15,7 +15,8 @@
  *   2. REFERENCE LINKS         his items and issue references become links
  *   3. THE SEND PATH           reply, react and edit_message: the format, the
  *                              chunks, the copy-button check, and the hold on
- *                              a second answer in another agent's topic
+ *                              a second answer in another agent's topic or on
+ *                              work told again away from its home
  *
  * The server calls the functions named in OUTBOUND_EXPORTS (outbound-loader.ts).
  * A version of this file that lacks one of them is not loaded, and the last
@@ -469,9 +470,9 @@ export type ReplyDeps = {
   /** Told of each text message sent, so pin_message knows this bot's own posts (pin.ts). */
   sent?: (post: { chat_id: string; thread_id: number | undefined; message_id: number; text: string }) => void
   /**
-   * May this reply go into its topic (one-answer.ts)? Asked before anything is
-   * sent, and the one hook that can refuse: a `held` is the tool's error. It
-   * keeps its own bound. Absent or throwing, the reply goes out.
+   * May this reply go into its topic (one-answer.ts, then work-home.ts)? Asked
+   * before anything is sent, and the one hook that can refuse: a `held` is the
+   * tool's error. It keeps its own bound. Absent or throwing, the reply goes out.
    */
   check?: (post: NotePost) => Promise<ReplyCheck>
   /**
@@ -485,6 +486,9 @@ export type ReplyDeps = {
 
 /** A reply, as the check and the notes are asked about it: the text is the agent's own, and `files` is how many it carries. */
 export type NotePost = { chat_id: string; thread_id: number | undefined; text: string; files?: number }
+
+/** An edit, as its check is asked about it. The tool is not told the topic, so neither is the check. */
+export type EditPost = { chat_id: string; message_id: number; text: string }
 
 /** The longest a reply's result waits on its notes after the post has gone out: the bound of the reads behind them (responder.ts, ACCESS_TIMEOUT_MS). */
 export const NOTES_TIMEOUT_MS = 2_000
@@ -514,12 +518,12 @@ export async function notesFor(notes: ReplyDeps['notes'], post: NotePost, timeou
   }
 }
 
-/** What the check says of this reply, or undefined where there is none. A check that throws holds nothing. */
-async function checkFor(check: ReplyDeps['check'], post: NotePost): Promise<ReplyCheck | undefined> {
+/** What the check says of this reply or edit, or undefined where there is none. A check that throws holds nothing. */
+async function checkFor<P>(check: ((post: P) => Promise<ReplyCheck>) | undefined, post: P, failed = 'the one-answer check failed, so the reply goes out'): Promise<ReplyCheck | undefined> {
   try {
     return await check?.(post)
   } catch (err) {
-    process.stderr.write(`telegram channel: the one-answer check failed, so the reply goes out: ${err}\n`)
+    process.stderr.write(`telegram channel: ${failed}: ${err}\n`)
     return undefined
   }
 }
@@ -847,6 +851,8 @@ export type EditDeps = {
    * did before there was one, and says nothing.
    */
   keyboard?: (chat_id: string, message_id: number) => KeyboardNow | Promise<KeyboardNow>
+  /** May this edit go out (work-home.ts)? As ReplyDeps.check: a `held` is the tool's error, and absent or throwing, the edit goes out. */
+  check?: (post: EditPost) => Promise<ReplyCheck>
 }
 
 export async function runEditMessage(
@@ -881,12 +887,20 @@ export async function runEditMessage(
   const text = args.text as string
   const [linked] = linkChunks(text, [text], await readLinks(deps.links), editParseMode !== undefined, MAX_CHUNK_LIMIT)
   const other = { ...(editParseMode ? { parse_mode: editParseMode } : {}), ...linkOptions(linked), ...(keyboard ? { reply_markup: keyboard } : {}) }
-  const edited = await deps.api.editMessageText(
-    chat_id,
-    Number(args.message_id),
-    linked.text,
-    ...(Object.keys(other).length ? [other] : []),
-  )
+  // The last thing before the edit, so an edit let through is one that is made.
+  const check = await checkFor(deps.check, { chat_id, message_id: Number(args.message_id), text }, 'the work-home check failed, so the edit goes out')
+  if (check?.held !== undefined) throw new Error(check.held)
+  let edited: true | Edited | undefined
+  try {
+    edited = await deps.api.editMessageText(
+      chat_id,
+      Number(args.message_id),
+      linked.text,
+      ...(Object.keys(other).length ? [other] : []),
+    )
+  } finally {
+    check?.done?.(edited === undefined ? [] : [Number(args.message_id)])
+  }
   const id = typeof edited === 'object' ? edited.message_id : args.message_id
   if (isGroupChatId(chat_id)) {
     const msg = typeof edited === 'object' ? edited : undefined

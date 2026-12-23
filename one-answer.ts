@@ -113,7 +113,7 @@ export type CheckDeps = Pick<NoteDeps, 'access' | 'agent' | 'bot' | 'roster' | '
 
 /** What the check found. `held` is the refusal; without it the reply goes out. */
 export type ReplyCheck = {
-  /** Why it goes: no owner or its own topic, a pointer, asked in, welcomed, or the check could not tell. */
+  /** Why it goes: no owner or its own topic, a pointer, asked in, welcomed, or the check could not tell. `held` is this check's or work-home.ts's. */
   why: 'open' | 'pointer' | 'asked' | 'welcome' | 'unknown' | 'held'
   /** The topic's owner on record, when it was read. */
   owner?: string
@@ -124,7 +124,7 @@ export type ReplyCheck = {
   done?: (ids: number[]) => void
 }
 
-const escaped = (words: string): string => words.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+export const escaped = (words: string): string => words.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
 
 /**
  * Does this text name the topic? By its full name, when that is more than one

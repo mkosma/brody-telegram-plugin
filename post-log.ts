@@ -6,7 +6,7 @@
  * NOT ONLY POSTS. A reaction that was not handed to the session is one line
  * (own-sent.ts, type "reaction"), a button tap in a group is one line
  * (tap-log.ts, type "tap"), and a reply that was held and never sent is one
- * line (one-answer.ts, dir "held", type "hold"), which names no message. The first two name the message in a field other than
+ * line (one-answer.ts and work-home.ts, dir "held", type "hold"), which names no message. The first two name the message in a field other than
  * `message_id` and the user in one other than `from_id`, so a reader that
  * takes a post of his by those two fields passes them over.
  *

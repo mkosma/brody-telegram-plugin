@@ -64,6 +64,7 @@ import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostL
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
 import { checkReply, OwnPosts, recentPostsReader, welcomeReader, type CheckDeps } from './one-answer.ts'
+import { checkWorkHome, HeldWork, workHomesPath, workHomesReader, type WorkDeps } from './work-home.ts'
 import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { refusePlainTextLink } from './plain-text-links.ts'
 import { decideRole, liveHolderSession } from './channel-role.ts'
@@ -883,6 +884,16 @@ const checkDeps: CheckDeps = {
   tee,
 }
 
+// Work has one home (work-home.ts): asked of a reply after the check above, and of an edit.
+const workDeps: WorkDeps = {
+  agent: ACCESS_AGENT,
+  readWork: workHomesReader({ run: spawnOutput, ...workHomesPath() }),
+  ownMessage: noteDeps.ownMessage,
+  ownThread: checkDeps.ownThread,
+  held: new HeldWork(),
+  tee,
+}
+
 // The arguments of reply or edit_message with their keyboard checked and, for
 // separate questions, marked (button-state.ts). Throws for a bad callback_data.
 const withCheckedKeyboard = (args: Record<string, unknown>): Record<string, unknown> => args.reply_markup
@@ -911,7 +922,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // here, and a bad callback_data refuses the reply before anything is sent.
         const replyArgs = withCheckedKeyboard(args)
         return await runReply(
-          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkReply(checkDeps, p), notes: (p, found) => replyNotes(noteDeps, p, found) },
+          { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkWorkHome(workDeps, p, () => checkReply(checkDeps, p)), notes: (p, found) => replyNotes(noteDeps, p, found) },
           replyArgs,
         )
       }
@@ -942,7 +953,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // With none given the message keeps the keyboard it has now, by the post log
         // (keyboard-now.ts). In this message's turn, so a tap's freeze is not undone.
         return await messageTurns.run(String(args.chat_id), Number(args.message_id), () => runEditMessage(
-          { api: bot.api, assertAllowedChat, tee, links: huddleLinks, keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id) },
+          { api: bot.api, assertAllowedChat, tee, links: huddleLinks, keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id), check: p => checkWorkHome(workDeps, p) },
           editArgs,
         ))
       }

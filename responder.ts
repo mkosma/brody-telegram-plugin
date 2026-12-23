@@ -222,23 +222,32 @@ export function parseOwners(text: string): OwnersRead {
 }
 
 /**
- * Reads the owners record by a bounded subprocess, at most one at a time, as
- * accessReader reads an access file. Resolves, never rejects.
+ * Reads a record kept in the agents checkout by a bounded subprocess, at most
+ * one at a time, as accessReader reads an access file. `absent` is its answer
+ * for a file that is not there in a checkout that is. Resolves, never rejects.
  */
-export function ownersReader(deps: { run: OutputRunner; file: string; checkout: string; timeoutMs?: number }) {
-  const readOnce = async (): Promise<OwnersRead> => {
-    let r: { rc: number; stdout: string; stderr: string }
+export function recordReader<T extends { ok: true }>(
+  deps: { run: OutputRunner; file: string; checkout: string; timeoutMs?: number },
+  record: { what: string; absent: T; parse: (text: string) => T | { ok: false; why: string } },
+): () => Promise<T | { ok: false; why: string }> {
+  const readOnce = async (): Promise<T | { ok: false; why: string }> => {
+    let r: { rc: number; stdout: string; stderr: string; truncated?: boolean }
     try {
       r = await deps.run(['/bin/sh', '-c', OWNERS_SH, 'owners', deps.file, deps.checkout], deps.timeoutMs ?? ACCESS_TIMEOUT_MS, 1 << 20)
     } catch (e) {
       r = { rc: 127, stdout: '', stderr: String(e) }
     }
-    if (r.rc === OWNERS_ABSENT_RC) return { ok: true, record: NO_OWNERS }
+    if (r.rc === OWNERS_ABSENT_RC) return record.absent
     if (r.rc !== 0) return { ok: false, why: r.rc === 124 ? 'timed out' : `read exited ${r.rc}: ${r.stderr.trim().split('\n')[0] ?? ''}` }
-    if (r.truncated) return { ok: false, why: 'the owners file is over 1 MB' }
-    return parseOwners(r.stdout)
+    if (r.truncated) return { ok: false, why: `the ${record.what} file is over 1 MB` }
+    return record.parse(r.stdout)
   }
   return oneAtATime(readOnce)
+}
+
+/** Reads the owners record (recordReader). No file is no owners. */
+export function ownersReader(deps: { run: OutputRunner; file: string; checkout: string; timeoutMs?: number }): () => Promise<OwnersRead> {
+  return recordReader(deps, { what: 'owners', absent: { ok: true, record: NO_OWNERS }, parse: parseOwners })
 }
 
 let defaultOwners: (() => Promise<OwnersRead>) | undefined
