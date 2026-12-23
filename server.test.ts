@@ -805,11 +805,10 @@ test('invite: handleInbound plans the command before gate() and never delivers i
   expect(plan).toBeGreaterThan(-1)
   expect(early).toBeGreaterThan(plan)
   expect(gateAt).toBeGreaterThan(early)
-  // Inside the command block itself: the huddle block after it returns too.
-  const huddleAt = body.indexOf('planHuddle(')
-  expect(huddleAt).toBeGreaterThan(early)
-  expect(gateAt).toBeGreaterThan(huddleAt)
-  expect(body.slice(early, huddleAt)).toContain('return\n')
+  // Inside the command block itself, to its own closing brace: each block after it returns too.
+  const end = body.indexOf('\n  }\n', early)
+  expect(end).toBeGreaterThan(early)
+  expect(body.slice(early, end)).toEndWith('\n    return')
   expect(body).toContain('text: ctx.message?.text,')
 })
 
