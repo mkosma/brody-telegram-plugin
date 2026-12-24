@@ -823,6 +823,9 @@ test('corrections: "stop it", "stop playing", "stop" inside a sentence, and a qu
   expect(signalsIn('Stop it!!! Play music')).toEqual(['emphasis'])
   expect(signalsIn('stop playing this')).toEqual([])
   expect(signalsIn('Please stop playing this')).toEqual([])
+  // These end in "-ing" and are not something an agent is doing.
+  expect(signalsIn('Stop everything')).toEqual([])
+  expect(signalsIn('Please stop everything. Play Iona')).toEqual([])
   expect(signalsIn('Can we stop using Tailscale')).toEqual([])
   expect(signalsIn('He wrote "stop giving me" in the doc')).toEqual([])
   expect(signalsIn('"Stop giving me options" is the line he wrote')).toEqual([])

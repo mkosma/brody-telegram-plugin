@@ -42,9 +42,9 @@ import type { OutputRunner } from './invite-excuse.ts'
  * come from two of his posts that set off nothing on 2026-12-24
  * (BRIEF-breakdown-signal-hears-stop-giving-me-2026-12-24): "stop" and an "-ing"
  * word at the start of a sentence, "please" allowed before it, except "stop
- * playing"; and "you think I am" (or "I'm") "an idiot", "a moron", "stupid", or "dumb".
+ * playing" and "stop everything" (or something, or anything); and "you think I am" (or "I'm") "an idiot", "a moron", "stupid", or "dumb".
  */
-export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|true|so|correct))\b|\bnot true\b|\bincorrect\b|\byou said\b|\bwhy did(n'?t)? you\b|\bages ago\b|\b(already|i) told you\b|\bhallucinat\w*|\bnot what i (asked|said|meant|wanted)\b|\bstop\b.{0,20}\b(doing|saying)\b|\bi did not (ask|say)\b|\bnot ok(ay)?\b|\b(your|feel)\b(?:\W+\w+){0,3}?\W+incomplete\b|(?<=(?:^|[.!?\n])\s*(?:please\s+)?)\bstop\s+(?!playing\b)\w+ing\b|\byou think i(?: am|'m) (?:an idiot|a moron|stupid|dumb)\b/i
+export const CORRECT_RE = /\b(that'?s|this is|you'?re|it'?s) (wrong|not (right|true|so|correct))\b|\bnot true\b|\bincorrect\b|\byou said\b|\bwhy did(n'?t)? you\b|\bages ago\b|\b(already|i) told you\b|\bhallucinat\w*|\bnot what i (asked|said|meant|wanted)\b|\bstop\b.{0,20}\b(doing|saying)\b|\bi did not (ask|say)\b|\bnot ok(ay)?\b|\b(your|feel)\b(?:\W+\w+){0,3}?\W+incomplete\b|(?<=(?:^|[.!?\n])\s*(?:please\s+)?)\bstop\s+(?!(?:playing|everything|something|anything)\b)\w+ing\b|\byou think i(?: am|'m) (?:an idiot|a moron|stupid|dumb)\b/i
 
 /**
  * Copied from corrections-and-admissions.py, SWEAR (agents e72022b1), plus three
