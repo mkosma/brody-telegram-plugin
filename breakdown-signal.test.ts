@@ -804,6 +804,50 @@ test('corrections: "incomplete" with no "your" or "feel" before it, or five word
   expect(signalsIn('Your list of the open words is the one that is incomplete now.')).toEqual([])
 })
 
+// --- "stop giving me" and "you think I am an idiot" (BRIEF-breakdown-signal-hears-stop-giving-me-2026-12-24) ---
+
+test('corrections: "stop" and an "-ing" word at the start of a sentence fires correction', () => {
+  // Monty's post 13428, word for word.
+  expect(signalsIn('Stop giving me alternatives I do not want. Stop it. Stop it.')).toEqual(['correction'])
+  expect(signalsIn('stop promising that')).toEqual(['correction'])
+  expect(signalsIn('Please stop asking me')).toEqual(['correction'])
+  // After each sentence end, and on a new line.
+  for (const before of ['No. ', 'No! ', 'Really? ', 'No\n']) {
+    expect(signalsIn(`${before}Stop giving me options`)).toEqual(['correction'])
+    expect(signalsIn(`${before}Please stop giving me options`)).toEqual(['correction'])
+  }
+})
+
+test('corrections: "stop it", "stop playing", "stop" inside a sentence, and a quoted "stop giving me" do not fire', () => {
+  // The exclamation marks are emphasis, as before; there is no correction.
+  expect(signalsIn('Stop it!!! Play music')).toEqual(['emphasis'])
+  expect(signalsIn('stop playing this')).toEqual([])
+  expect(signalsIn('Please stop playing this')).toEqual([])
+  expect(signalsIn('Can we stop using Tailscale')).toEqual([])
+  expect(signalsIn('He wrote "stop giving me" in the doc')).toEqual([])
+  expect(signalsIn('"Stop giving me options" is the line he wrote')).toEqual([])
+})
+
+test('corrections: a title that starts with "Stop" and an "-ing" word, named by the agent\'s last post, does not fire', () => {
+  const lastPost = 'Now playing: Stop Making Sense by Talking Heads, on the WiiM + 1.'
+  expect(signalsIn('I like it. Stop Making Sense is great', lastPost)).toEqual([])
+})
+
+test('corrections: "you think I am" or "I\'m" an idiot, a moron, stupid, or dumb fires correction', () => {
+  // Monty's post 13425, word for word.
+  expect(signalsIn('Cannot transfer to chase. You think I am an idiot?')).toEqual(['correction'])
+  for (const w of ['an idiot', 'a moron', 'stupid', 'dumb']) {
+    for (const i of ['I am', "I'm", 'I’m']) {
+      expect(signalsIn(`Do you think ${i} ${w}?`)).toEqual(['correction'])
+    }
+  }
+})
+
+test('corrections: "idiot" or "dumb" without "you think I am" does not fire', () => {
+  expect(signalsIn("Where I said Nicole I'm an idiot")).toEqual([])
+  expect(signalsIn('the hidden track is the dumb one')).toEqual([])
+})
+
 // --- third build: rule (b) names no bot he replies to (item 1); rule (c) names the responder (item 4) ---
 
 const PAGE_LOG: TeeFile = { bot: 'MK_PageBot', lines: [
