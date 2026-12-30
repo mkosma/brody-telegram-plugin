@@ -51,6 +51,7 @@ import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { isGroupChatId } from './post-log.ts'
 import type { OutRunner } from './alert-tap.ts'
+import { withoutLine } from './question-line.ts'
 
 export const INTERRUPT_BIN = process.env.PIN_INTERRUPT_BIN ?? join(homedir(), '.local', 'bin', 'interrupt')
 /** A question on one line. The Bot API sets no such limit; this is ours. */
@@ -222,7 +223,9 @@ export async function runPinMessage(deps: PinDeps, args: Record<string, unknown>
   if (!post) {
     return refused(`pin_message refused: message ${message_id} is not one this bot sent in this session. A bot pins only its own question: send the question with reply, then pin that message.`)
   }
-  const why = notAQuestion(post.text)
+  // The bridge's own line on what happens without an answer is not part of the question.
+  const question = withoutLine(post.text).trim()
+  const why = notAQuestion(question)
   if (why) {
     return refused(`pin_message refused: a pin is one question to Monty on one line, and message ${message_id} is not (${why}).`)
   }
@@ -243,7 +246,7 @@ export async function runPinMessage(deps: PinDeps, args: Record<string, unknown>
   const pin: Pin = {
     chat_id, thread_id, message_id,
     pinned_at: (deps.now ?? (() => new Date()))().toISOString(),
-    question: post.text.trim(),
+    question,
   }
   try {
     deps.store.save([...pins.filter(p => !same(p, chat_id, message_id)), pin])

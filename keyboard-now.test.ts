@@ -335,7 +335,7 @@ const tap = (message_id: number, data: string, keyboard: object[][]) => ({
 test('end to end, edit keeps buttons: an edit keeps the keyboard, an edit after his tap keeps the frozen one, and an unknown message says so', async () => {
   const stub = startStub()
   const bridge = await startBridge(stub)
-  const sent = await bridge.call('reply', { chat_id: GROUP, text: 'Pick one', message_thread_id: 40, reply_markup: { inline_keyboard: KB } })
+  const sent = await bridge.call('reply', { chat_id: GROUP, text: 'Pick one', message_thread_id: 40, without_answer: { nothing_waits: true }, reply_markup: { inline_keyboard: KB } })
   const id = Number(/id: (\d+)/.exec(sent.content[0].text)![1])
 
   const first = await bridge.call('edit_message', { chat_id: GROUP, message_id: String(id), text: 'Pick one, please' })
@@ -363,7 +363,7 @@ test('end to end, edit keeps buttons: an edit keeps the keyboard, an edit after 
 test('end to end, edit keeps buttons: a tap that lands while an edit is being sent is frozen after the edit, and stays frozen', async () => {
   const stub = startStub()
   const bridge = await startBridge(stub)
-  const sent = await bridge.call('reply', { chat_id: GROUP, text: 'Pick one', message_thread_id: 40, reply_markup: { inline_keyboard: KB } })
+  const sent = await bridge.call('reply', { chat_id: GROUP, text: 'Pick one', message_thread_id: 40, without_answer: { nothing_waits: true }, reply_markup: { inline_keyboard: KB } })
   const id = Number(/id: (\d+)/.exec(sent.content[0].text)![1])
 
   // The edit is on its way to Telegram, carrying the live keyboard, when he taps.
