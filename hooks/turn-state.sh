@@ -45,14 +45,23 @@ if [ "$1" = end ]; then
   exit 0
 fi
 mkdir -p "$dir" 2>/dev/null || exit 0
+# Interrupt runs beside the next turn's UserPromptSubmit (seen the same day), so
+# one at a time. A lock left by a killed hook is taken over after a second.
+lock="$dir/.$claude.lock"
+i=0
+until mkdir "$lock" 2>/dev/null || [ "$i" -ge 20 ]; do sleep 0.05; i=$((i + 1)); done
+trap 'rmdir "$lock" 2>/dev/null' EXIT
 was=$(cat "$file" 2>/dev/null)
 now=$(printf '%s' "$input" | jq -c --arg state "$1" --arg was "$was" '
   (($was | fromjson?) // {}) as $was
-  | if $state == "idle" then {state: "idle", turn: $was.turn, mid: ($was.mid // [])}
+  | (.prompt_id // null) as $turn
+  | if $state == "idle" then
+      # The end of a turn that another has followed ends nothing.
+      if $turn != null and $was.turn != null and $turn != $was.turn then empty
+      else {state: "idle", turn: $was.turn, mid: ($was.mid // [])} end
     else
-      (.prompt_id // null) as $turn
       # The tag the client wraps a channel message in, and nothing further in.
-      | ([(.prompt // "") | capture("^<channel source=\"telegram\"(?<a>[^>]*)>").a
+      ([(.prompt // "") | capture("^<channel source=\"telegram\"(?<a>[^>]*)>").a
           | (capture(" message_id=\"(?<v>[0-9]+)\"").v) + "|" + (capture(" ts=\"(?<v>[^\"]+)\"").v)]) as $came
       | {state: "busy", turn: $turn,
          mid: ((($was.mid // []) + (if $turn != null and $turn == $was.turn then $came else [] end))[-50:])}

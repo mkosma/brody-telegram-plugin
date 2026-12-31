@@ -388,12 +388,28 @@ test('turn-state hook: it names a message put into the running turn, and not one
   await c.hook('busy', submit('B', { content: '<channel source="telegram" message_id="9" ts="x">', meta: { user: 'x' } }))
   await c.hook('busy', submit('B'))
   expect(c.turn()!.mid).toEqual([`502|${lands.event.meta.ts}`])
+  // An interrupt's hook that runs after the next turn has begun does not end that turn.
+  await c.hook('busy', submit('C'))
+  await c.hook('idle', '{"prompt_id": "B", "hook_event_name": "Interrupt"}')
+  expect(c.turn()!.state).toBe('busy')
+  await c.hook('idle', '{"prompt_id": "C", "hook_event_name": "Stop"}')
+  expect(c.turn()!.state).toBe('idle')
+  await c.hook('busy', submit('C'))
   // Input it cannot read changes nothing and blocks nothing.
   expect(await c.hook('busy', 'not json')).toEqual(quiet)
   expect(await c.hook('nonsense')).toEqual(quiet)
   expect(c.turn()).toMatchObject({ state: 'busy' })
   await c.hook('end')
   expect(c.turn()).toBeUndefined()
+}, 30_000)
+
+test('turn-state hook: hooks that run at once each keep what the others wrote', async () => {
+  const c = claude(tmp())
+  await c.hook('busy', submit('A'))
+  const all = Array.from({ length: 8 }, (_, i) => tap(String(i), 600 + i))
+  await Promise.all(all.map(a => c.order(`"${HOOK}" busy <<< '${submit('A', a.event)}' &`)))
+  await until(() => c.turn()!.mid.length === 8)
+  expect(c.turn()!.mid.sort()).toEqual(all.map(a => `${a.event.meta.message_id}|${a.event.meta.ts}`))
 }, 30_000)
 
 // --- end to end: the real server and the real hook under one `claude`, and a stub Telegram -------
