@@ -651,7 +651,7 @@ const answered = (from: number | string | undefined, chat_id: string | number | 
 const midTask = POLLS ? new MidTaskRedelivery({
   stateDir: STATE_DIR,
   session: channelRole.session,
-  deliver: event => mcp.notification({ method: 'notifications/claude/channel', params: event }),
+  deliver: copy => mcp.notification({ method: 'notifications/claude/channel', params: copy }),
 }) : undefined
 /** The event unchanged, noted when it is an answer. What is noted never changes what is delivered. */
 const noting = <E extends { content: string; meta: Record<string, string> }>(event: E, answer: (event: E) => Answer | undefined): E => {
