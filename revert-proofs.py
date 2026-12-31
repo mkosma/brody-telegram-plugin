@@ -145,8 +145,17 @@ baseline and for every revert alike; unset, the whole suite runs. The named
 test must still be among the failures, so a file list that leaves its test
 out reports MISS, never a pass.
 
+Extended for BRIEF-a-test-run-removes-its-scratch-folders-2026-12-31 (ids
+SC*): a test run's scratch folder goes when the run ends, and a killed run's
+goes a day later, in test-scratch.ts. The temp dir here takes the same name, so
+the next `bun test` in a checkout removes one a killed run left. Every copy runs
+with TMPDIR inside it: a copy may have a guard of that removal taken out, and
+must never see the user's own temporary folder. FLEET_TEST_KEEP=1 keeps the
+temp dir and prints where it is.
+
 Usage: ./revert-proofs.py [ID ...]     exit 0 when every revert went red.
 """
+import contextlib
 import os
 import re
 import shutil
@@ -3029,6 +3038,67 @@ REVERTS = [
      'until mkdir "$lock" 2>/dev/null || ',
      'until true || ',
      'turn-state hook: hooks that run at once each keep what the others wrote'),
+    ('SC1', 'the preload is named', 'bunfig.toml',
+     'preload = ["./test-scratch.ts"]',
+     '',
+     'test scratch: what a run makes, and what a process given its environment makes, lands in one folder that goes when the run ends'),
+    ('SC2', 'one folder', 'test-scratch.ts',
+     'process.env.TMPDIR = dir\n',
+     '',
+     'test scratch: what a run makes, and what a process given its environment makes, lands in one folder that goes when the run ends'),
+    ('SC3', 'goes at the end', 'test-scratch.ts',
+     'else rmSync(dir, { recursive: true, force: true })',
+     '',
+     'test scratch: a run with a failing test removes its folder too'),
+    ('SC4', 'keep', 'test-scratch.ts',
+     "if (process.env.FLEET_TEST_KEEP === '1')",
+     'if (false)',
+     'test scratch: FLEET_TEST_KEEP=1 keeps the folder and prints where it is'),
+    ('SC5', "a killed run's goes", 'test-scratch.ts',
+     '    rmSync(path, { recursive: true, force: true })\n',
+     '',
+     'test scratch: a killed run leaves its folder, and a run a day later removes it'),
+    ('SC6', 'but not for a day', 'test-scratch.ts',
+     '    if (Date.now() - s.mtimeMs < DAY_MS) continue\n',
+     '',
+     'test scratch: a killed run leaves its folder, and a run a day later removes it'),
+    ('SC7', 'only by its name', 'test-scratch.ts',
+     '  if (!name.startsWith(PREFIX)) continue\n',
+     '',
+     'test scratch: an old folder with another name stays'),
+    ('SC8', 'at the start of it', 'test-scratch.ts',
+     'name.startsWith(PREFIX)',
+     'name.includes(PREFIX)',
+     'test scratch: an old folder with another name stays'),
+    ('SC9', 'never a file', 'test-scratch.ts',
+     '    if (!s.isDirectory()) continue\n',
+     '',
+     'test scratch: a link and a file with the right name stay, however old'),
+    ('SC10', 'never a link', 'test-scratch.ts',
+     'const s = lstatSync(path)',
+     "const s = require('fs').statSync(path)",
+     'test scratch: a link and a file with the right name stay, however old'),
+    ('SC11', "never another user's", 'test-scratch.ts',
+     '    if (s.uid !== process.getuid!()) continue\n',
+     '',
+     'test scratch: a folder that belongs to another user stays'),
+    # Written in two pieces, because each text must be in revert-proofs.py once.
+    ('SC12', 'the same name here', 'revert-proofs.py',
+     'prefix = "fleet-' 'test-run-"',
+     'prefix = "bridge-revert-"',
+     'test scratch: a killed revert-proofs.py leaves its folder, and a test run a day later removes it'),
+    ('SC13', 'copies inside it', 'revert-proofs.py',
+     ', env=dict(os.environ, ' 'TMPDIR=base)',
+     '',
+     'test scratch: revert-proofs.py runs its copies inside its own folder, with the preload, and removes it'),
+    ('SC14', 'copies have the preload', 'revert-proofs.py',
+     ', "bunfig.toml"' ', "revert-proofs.py"',
+     ', "revert-proofs.py"',
+     'test scratch: revert-proofs.py runs its copies inside its own folder, with the preload, and removes it'),
+    ('SC15', 'keep here too', 'revert-proofs.py',
+     'keep = os.environ.get(' '"FLEET_TEST_KEEP") == "1"',
+     'keep = False',
+     'test scratch: revert-proofs.py keeps its folder under FLEET_TEST_KEEP=1 and prints where it is'),
 ]
 
 FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)
@@ -3036,19 +3106,19 @@ FAIL_RE = re.compile(r"^\(fail\) (.*?)(?: \[[0-9.]+m?s\])?$", re.M)
 
 def copy_tree(dst):
     for name in os.listdir(HERE):
-        if name.endswith(".ts") or name in ("package.json", "bun.lock", "fetch-whisper-model", "one-answer.replay.json", "work-home.replay.json", "names-first.replay.json"):
+        if name.endswith(".ts") or name in ("package.json", "bun.lock", "fetch-whisper-model", "one-answer.replay.json", "work-home.replay.json", "names-first.replay.json", "bunfig.toml", "revert-proofs.py"):
             shutil.copy2(os.path.join(HERE, name), os.path.join(dst, name))
     shutil.copytree(os.path.join(HERE, "hooks"), os.path.join(dst, "hooks"))
     os.symlink(os.path.join(HERE, "node_modules"), os.path.join(dst, "node_modules"))
 
 
-def run_tests(d):
+def run_tests(d, base):
     # Through a file, not a pipe: a failing wiring test prints all of server.ts,
     # and once that passed the 64K pipe buffer bun's output arrived cut short,
     # without the "(fail)" line that names the test.
     with tempfile.TemporaryFile("w+") as f:
         p = subprocess.run(["bun", "test"] + os.environ.get("REVERT_PROOFS_FILES", "").split(),
-                           cwd=d, stdout=f, stderr=subprocess.STDOUT, timeout=420)
+                           cwd=d, stdout=f, stderr=subprocess.STDOUT, timeout=420, env=dict(os.environ, TMPDIR=base))
         f.seek(0)
         out = f.read()
     return p.returncode, FAIL_RE.findall(out), out
@@ -3065,11 +3135,15 @@ def main(argv):
         print("unknown revert id(s): %s" % " ".join(sorted(unknown)), file=sys.stderr)
         return 2
     bad = 0
-    with tempfile.TemporaryDirectory(prefix="bridge-revert-") as base:
+    prefix = "fleet-test-run-"  # test-scratch.ts removes old folders by this name
+    keep = os.environ.get("FLEET_TEST_KEEP") == "1"
+    with contextlib.nullcontext(tempfile.mkdtemp(prefix=prefix)) if keep else tempfile.TemporaryDirectory(prefix=prefix) as base:
+        if keep:
+            print("kept " + base)
         d = os.path.join(base, "baseline")
         os.mkdir(d)
         copy_tree(d)
-        rc, fails, out = run_tests(d)
+        rc, fails, out = run_tests(d, base)
         print("baseline: rc=%d, %d failing" % (rc, len(fails)))
         if rc != 0:
             print(out)
@@ -3088,7 +3162,7 @@ def main(argv):
                 bad += 1
                 continue
             open(path, "w").write(src.replace(orig, rev))
-            rc, fails, _ = run_tests(d)
+            rc, fails, _ = run_tests(d, base)
             red = rc != 0 and must_fail in fails
             print("%s %-16s %s  rc=%d  %s: %r reverted -> red: %s" % (
                 rid, feature, "RED " if red else "MISS", rc, fname,
