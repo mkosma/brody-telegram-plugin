@@ -54,6 +54,7 @@ import { runCreateForumTopic, runEditForumTopic } from './forum-topic.ts'
 import { replyContext } from './reply-context.ts'
 import { logMontyReaction, type ReactionLogSinkDeps } from './reaction-log.ts'
 import { OwnSent, reactionIsOurs, notOursEntry } from './own-sent.ts'
+import { MidTaskRedelivery, POLL_MS as MID_TASK_POLL_MS, replyAnswer, tapAnswer, type Answer } from './mid-task-redelivery.ts'
 import { recordGroupAdmin } from './group-admin.ts'
 import { openTapped, tappedLabel, resolveTap, storeAlarm, storePath, STORE_ALERT_FALLBACK_OWNER, type OmfTapDeps, type TapLookupDeps } from './omf-tap.ts'
 import { responderFor, veraAccessReader, veraAccessPath, ownersReader, ownersPath, wouldRefuse, appendResponderLog, TopicPosts, RESPONDER_AGENT, type ResponderResult } from './responder.ts'
@@ -644,6 +645,25 @@ const answered = (from: number | string | undefined, chat_id: string | number | 
   void releaseOnAnswer(pinDeps, { chat_id: String(chat_id), message_id, how })
 }
 
+// His answer that lands in the middle of a turn is handed over once more when the
+// session goes idle (mid-task-redelivery.ts). Off unless its switch file says so.
+// Only the bridge that polls has it: a tools-only one shares this state dir and gets no answers.
+const midTask = POLLS ? new MidTaskRedelivery({
+  stateDir: STATE_DIR,
+  session: channelRole.session,
+  deliver: copy => mcp.notification({ method: 'notifications/claude/channel', params: copy }),
+}) : undefined
+/** The event unchanged, noted when it is an answer. What is noted never changes what is delivered. */
+const noting = <E extends { content: string; meta: Record<string, string> }>(event: E, answer: (event: E) => Answer | undefined): E => {
+  try {
+    const a = midTask && answer(event)
+    if (a) midTask.came(a)
+  } catch (err) {
+    process.stderr.write(`telegram channel: mid-task redelivery: an answer could not be read: ${err}\n`)
+  }
+  return event
+}
+
 const STOPPED_SCHEMA = {
   type: 'object',
   properties: {
@@ -967,10 +987,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // Separate questions (button-state.ts): the keyboard's data is marked
         // here, and a bad callback_data refuses the reply before anything is sent.
         const replyArgs = withCheckedKeyboard(args)
-        return await runReply(
+        const began = Date.now()
+        const replied = await runReply(
           { api: bot.api, loadAccess, assertAllowedChat, assertSendable, stopTyping, tee, relay, links: huddleLinks, sent: p => sentPosts.note(p.chat_id, p.message_id, { text: p.text, thread_id: p.thread_id }), check: p => checkWorkHome(workDeps, p, () => checkReply(checkDeps, p)), name: p => nameFor(nameDeps, p), notes: (p, found) => replyNotes(noteDeps, p, found), question: a => checkQuestion(questionDeps, a) },
           replyArgs,
         )
+        midTask?.sent({ chat_id: String(args.chat_id), reply_to: args.reply_to != null ? String(args.reply_to) : undefined, began })
+        return replied
       }
       case 'react':
         return await runReact({ api: bot.api, assertAllowedChat, marked: (chat_id, message_id) => markedByBridge(BREAKDOWN_LOGS, botUsername, chat_id, message_id) }, args)
@@ -998,10 +1021,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const editArgs = withCheckedKeyboard(args)
         // With none given the message keeps the keyboard it has now, by the post log
         // (keyboard-now.ts). In this message's turn, so a tap's freeze is not undone.
-        return await messageTurns.run(String(args.chat_id), Number(args.message_id), () => runEditMessage(
+        const began = Date.now()
+        const edited = await messageTurns.run(String(args.chat_id), Number(args.message_id), () => runEditMessage(
           { api: bot.api, assertAllowedChat, tee, links: huddleLinks, keyboard: (chat_id, message_id) => keyboardNow({ dir: TEE_DIR, bot: () => botUsername, sent: sentKeyboards }, chat_id, message_id), check: p => checkWorkHome(workDeps, p), standing: (chat_id, message_id) => { const post = pinDeps.logged?.(chat_id, message_id); return post && { agent: ACCESS_AGENT, text: post.text } } },
           editArgs,
         ))
+        midTask?.sent({ chat_id: String(args.chat_id), edited: String(args.message_id), began })
+        return edited
       }
       case 'create_forum_topic':
         // Feature 1: create a new forum topic; the creator is present in it (forum-topic.ts).
@@ -1510,7 +1536,7 @@ bot.on('callback_query:data', async ctx => {
 
   const delivery: Promise<TapOutcome> = mcp.notification({
     method: 'notifications/claude/channel',
-    params: {
+    params: noting({
       content: `[button tapped: ${data}]`,
       meta: {
         type: 'callback_query',
@@ -1521,7 +1547,7 @@ bot.on('callback_query:data', async ctx => {
         user_id: senderId,
         ts: new Date().toISOString(),
       },
-    },
+    }, event => tapAnswer(ctx.callbackQuery, { chat_id, botId: ctx.me.id, allowFrom: access.allowFrom, event })),
   }).then(
     () => 'resolved' as const,
     err => {
@@ -2142,7 +2168,7 @@ async function handleInbound(
   // annotation is forgeable by any allowlisted sender typing that string.
   mcp.notification({
     method: 'notifications/claude/channel',
-    params: {
+    params: noting({
       content: text,
       meta: {
         chat_id,
@@ -2169,7 +2195,7 @@ async function handleInbound(
         } : {}),
         ...stamp,
       },
-    },
+    }, event => replyAnswer(ctx.message, { chat_id, botId: ctx.me.id, allowFrom: access.allowFrom, agent: ACCESS_AGENT, roster: readRoster() ?? [], event })),
   }).catch(err => {
     process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
   })
@@ -2267,6 +2293,8 @@ void (async () => {
   const pinSweep = () => { void sweepPins(pinDeps).catch(err => process.stderr.write(`pin: sweep failed: ${err}\n`)) }
   pinSweep()
   setInterval(pinSweep, PIN_SWEEP_MS).unref()
+  // A second copy is a notification too, so only after initialized (mid-task-redelivery.ts).
+  setInterval(() => midTask?.poll(), MID_TASK_POLL_MS).unref()
   // Settled asks (settle.ts). One pass at a time: a slow read must never let a second one edit the same post.
   let settling = false
   const settleSweep = () => {

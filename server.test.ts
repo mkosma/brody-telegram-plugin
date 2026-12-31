@@ -2029,7 +2029,7 @@ test('stamp S1: the server stamps the post it delivers, with its own access list
   expect(src).toContain('  cmd: INBOUND_CONTEXT_CMD,\n  allowFrom: () => loadAccess().allowFrom,\n  run: spawnOutput,\n')
   expect(src).toContain('  const stamping = inboundContext(contextDeps, { from, ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString() })\n')
   expect(src).toContain('  const stamp = await stamping\n')
-  expect(src).toContain('        } : {}),\n        ...stamp,\n      },\n    },\n  }).catch(err => {\n    process.stderr.write(`telegram channel: failed to deliver inbound to Claude')
+  expect(src).toContain('        } : {}),\n        ...stamp,\n      },\n    }, event => replyAnswer(')
   // A peer's post from the log goes out as the event peer-posts.ts built, unstamped.
   expect(src).toContain("mcp.notification({ method: 'notifications/claude/channel', params: event })")
 })
