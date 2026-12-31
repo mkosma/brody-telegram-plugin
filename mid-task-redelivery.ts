@@ -1,365 +1,255 @@
 /**
- * A yes that lands mid-task arrives again when the session is free.
+ * Monty's answer that landed mid-task arrives again, once, when the session is free.
  *
  * BRIEF-a-mid-task-yes-arrives-again-2026-12-14, under DESIGN-a-yes-that-lands-mid-task-2026-12-12.
  *
- * WHY. A message that lands while Claude is in a turn reaches the model with a
- * note from the client that it is not from the user. Monty's answer to a
- * question an agent asked him, given while that agent was busy, can be read
- * as less than his word. So, when the switch is on, a copy of such an answer
- * is handed over again once, when the session next goes idle, labeled as a
- * second copy. Built switched off: turning it on is Monty's decision.
+ * WHY. A message put into the middle of a turn reaches the model with the
+ * client's note that it is not from the user, so his yes to a question an
+ * agent asked can be read as less than his word. With the switch on, that
+ * answer is handed over once more when the session next goes idle, labeled as
+ * a second copy. The note stays as it is. SWITCHED OFF: turning it on is his.
  *
- * WHAT COUNTS. Only his own tap on a button this bot posted, and his typed
- * reply to a message this bot posted that asked something (it carried buttons,
- * or ends in a question). Never another user's message, never a peer bot's,
- * never a reaction, never a permission reply.
+ * WHICH MESSAGES. His tap on a button this bot posted, and his typed reply to
+ * a post of this bot's that asked him something, by the bridge's own test of
+ * that (question-line.ts). Never anyone else's message, a peer bot's, an
+ * ordinary post, a reaction, or a permission answer.
  *
- * HOW THE BRIDGE KNOWS THE SESSION IS WORKING. A hook (hooks/turn-state.sh)
- * writes `{"state":"busy"|"idle"}` to ~/.claude/channels/turn-state/<claude
- * pid>.json on UserPromptSubmit and Stop. The bridge is a child of that same
- * claude process, so it finds the file by its own claude ancestor. The file's
- * mtime is the moment of the last transition. If the state cannot be read,
- * nothing is tracked and the bridge logs that it could not tell.
+ * HOW IT KNOWS. The bridge cannot see a turn. hooks/turn-state.sh writes, per
+ * `claude` process, whether it is in a turn and which messages were put into
+ * the middle of one (`mid`). The bridge acts on `mid` and never on "busy", so
+ * a "busy" left behind by a killed session or an ended turn redelivers
+ * nothing. With no file, or no `claude` above it, it does nothing and says so.
  *
- * AT MOST ONCE. An entry is marked delivered and saved before the copy is
- * sent, so a restart of the bridge cannot send it a second time.
+ * AT MOST ONCE. An entry is saved as delivered before the copy is sent, and if
+ * that cannot be saved the copy is not sent, so no restart sends a second one.
+ *
+ * ONE COPY FOR EACH IDLE. A copy opens a turn, so a second one sent with it
+ * could land in the middle of that turn, which is what this exists to undo.
  *
  * Kept out of server.ts because importing server.ts starts the bot.
  */
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
-import { execFileSync } from 'child_process'
+import { appendFileSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
-import { basename, join } from 'path'
+import { join } from 'path'
+import { asks, withoutLine } from './question-line.ts'
 
+/** In the bot's state dir: {"enabled": true} turns it on. Missing, unreadable, or anything else is off. */
 export const SWITCH_FILE = 'mid-task-redelivery.json'
 export const STATE_FILE = 'mid-task-redelivery-state.json'
 export const LOG_FILE = 'mid-task-redelivery.log'
-/** Finished entries kept for de-duplication; pending entries are always kept. */
-export const TERMINAL_KEEP = 500
-export const DEFAULT_TURN_DIR = join(homedir(), '.claude', 'channels', 'turn-state')
+export const TURN_DIR = join(homedir(), '.claude', 'channels', 'turn-state')
+export const POLL_MS = 2_000
+/** An answer still waiting for its session after this is given up: `5:09p` must name one moment. */
+export const WAIT_MAX_MS = 12 * 60 * 60 * 1000
+/** Settled entries kept, so an update Telegram sends twice is known. */
+export const SETTLED_KEEP = 200
 
-export type TurnState = { state: 'busy' | 'idle'; at: number }
-
-export type Candidate = {
-  /** Stable identity: `tap:<callback query id>` or `reply:<chat id>:<message id>`. */
+/** What the hook wrote, and when. */
+export type Turn = { state: 'busy' | 'idle'; mid: string[]; at: number }
+export type ChannelEvent = { content: string; meta: Record<string, string> }
+export type Answer = {
+  /** `tap:<callback query id>` or `reply:<chat id>:<message id>`. */
   key: string
-  kind: 'tap' | 'reply'
   chat_id: string
-  /** Monty's typed message (reply only). */
+  /** His own message; a tap has none. */
   message_id?: string
-  /** The bot's message he tapped or replied to. */
-  answers_message_id: string
-  /** The content delivered to the session the first time. */
-  content: string
-  /** The meta delivered to the session the first time. */
-  meta: Record<string, string>
+  /** The post of this bot's that he answered. */
+  answers: string
+  event: ChannelEvent
 }
-
-export type Redelivery = { content: string; meta: Record<string, string> }
-
-type Status = 'pending' | 'delivered' | 'answered' | 'skipped' | 'expired'
-
-export type Entry = Candidate & {
-  claudePid: number
-  arrivedAt: number
-  arrivedLocal: string
-  status: Status
-  reason: string
-  updatedAt: number
-}
+type Entry = Answer & { session: number; came: number; mid?: true; answered?: true; settled?: number; delivered?: true }
 
 export type Deps = {
   stateDir: string
-  /** The claude process this bridge is a child of. Undefined means the tracker tracks nothing. */
-  claudePid?: number
+  /** The `claude` this bridge serves (channel-role.ts). */
+  session: number | undefined
+  deliver: (event: ChannelEvent) => Promise<unknown>
   turnDir?: string
-  turnState?: (claudePid: number) => TurnState | null
   now?: () => number
-  deliver: (r: Redelivery) => void
   stderr?: (line: string) => void
 }
 
-type FromLike = { id: number | string; is_bot?: boolean } | undefined
-type TextLike = { text?: string; caption?: string; reply_markup?: { inline_keyboard?: unknown[][] } }
-
-/** `5:09p` for a moment in this machine's local time. */
+/** `5:09p`: how a time is written to an agent and to Monty, in this machine's zone. */
 export function localClock(ms: number): string {
-  const s = new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
-  const m = /^(\d{1,2}:\d{2})\s*([AP])M$/i.exec(s.trim())
-  return m ? `${m[1]}${m[2]!.toLowerCase()}` : s
+  const d = new Date(ms)
+  return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}${d.getHours() < 12 ? 'a' : 'p'}`
 }
 
-/** The switch is on only when the file exists, parses, and says `"enabled": true`. */
-export function readSwitch(stateDir: string): boolean {
+export function switchedOn(stateDir: string): boolean {
+  try { return JSON.parse(readFileSync(join(stateDir, SWITCH_FILE), 'utf8'))?.enabled === true } catch { return false }
+}
+
+export function readTurn(dir: string, session: number): Turn | undefined {
   try {
-    return JSON.parse(readFileSync(join(stateDir, SWITCH_FILE), 'utf8'))?.enabled === true
-  } catch {
-    return false
+    const file = join(dir, `${session}.json`)
+    const at = statSync(file).mtimeMs
+    const t = JSON.parse(readFileSync(file, 'utf8'))
+    if ((t?.state !== 'busy' && t?.state !== 'idle') || !Array.isArray(t.mid)) return undefined
+    return { state: t.state, mid: t.mid, at }
+  } catch { return undefined }
+}
+
+type From = { id: number; is_bot?: boolean }
+type Entity = { type: string; offset: number; length: number }
+type Post = { message_id: number; from?: From; text?: string; caption?: string; entities?: Entity[]; caption_entities?: Entity[]; reply_markup?: unknown }
+
+/**
+ * Did this post ask him something? The bridge's own test of a reply before it
+ * goes out (question-line.ts), on the post as Telegram hands it back: code and
+ * quotes are entities there and not marks, so they are blanked first. A post
+ * that ends with the line that test adds has said that it asks.
+ */
+export function asked(post: Post, chat_id: string, agent: string, roster: string[]): boolean {
+  const text = post.text ?? post.caption ?? ''
+  const own = withoutLine(text)
+  if (own !== text) return true
+  let read = text
+  for (const e of post.entities ?? post.caption_entities ?? []) {
+    if (!['code', 'pre', 'blockquote', 'expandable_blockquote'].includes(e.type)) continue
+    read = read.slice(0, e.offset) + ' '.repeat(e.length) + read.slice(e.offset + e.length)
   }
+  return asks({ chat_id, text: read, md: false, reply_markup: post.reply_markup }, agent, roster)
 }
 
-/** The turn state the hook wrote for one claude process, or null when it cannot be read. */
-export function readTurnFile(turnDir: string, pid: number): TurnState | null {
-  try {
-    const file = join(turnDir, `${pid}.json`)
-    const j = JSON.parse(readFileSync(file, 'utf8'))
-    if (j?.state !== 'busy' && j?.state !== 'idle') return null
-    return { state: j.state, at: statSync(file).mtimeMs }
-  } catch {
-    return null
-  }
+type Who = { botId: number; allowFrom: string[] }
+
+/** His typed reply to a post of this bot's that asked him something. */
+export function replyAnswer(
+  msg: { message_id: number; from?: From; text?: string; reply_to_message?: Post } | undefined,
+  p: Who & { chat_id: string; agent: string; roster: string[]; event: ChannelEvent },
+): Answer | undefined {
+  const post = msg?.reply_to_message
+  // `text`: a photo, a file, or a voice message is not typed.
+  if (!msg?.from || msg.from.is_bot || !p.allowFrom.includes(String(msg.from.id)) || msg.text === undefined) return undefined
+  if (!post || post.from?.id !== p.botId || !asked(post, p.chat_id, p.agent, p.roster)) return undefined
+  return { key: `reply:${p.chat_id}:${msg.message_id}`, chat_id: p.chat_id, message_id: String(msg.message_id), answers: String(post.message_id), event: p.event }
 }
 
-export type ProcInfo = { ppid: number; comm: string }
-
-export function psLookup(pid: number): ProcInfo | null {
-  try {
-    const out = execFileSync('ps', ['-o', 'ppid=', '-o', 'comm=', '-p', String(pid)], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim()
-    const m = /^(\d+)\s+(.+)$/.exec(out)
-    return m ? { ppid: Number(m[1]), comm: m[2]! } : null
-  } catch {
-    return null
-  }
+/** His tap on a button this bot posted. */
+export function tapAnswer(
+  tap: { id: string; from: From; message?: { message_id: number; from?: From } },
+  p: Who & { chat_id: string; event: ChannelEvent },
+): Answer | undefined {
+  if (tap.from.is_bot || !p.allowFrom.includes(String(tap.from.id)) || !tap.message || tap.message.from?.id !== p.botId) return undefined
+  return { key: `tap:${tap.id}`, chat_id: p.chat_id, answers: String(tap.message.message_id), event: p.event }
 }
 
-/** The nearest ancestor whose executable is `claude`. */
-export function findClaudePid(start: number = process.pid, lookup: (pid: number) => ProcInfo | null = psLookup): number | undefined {
-  let pid = start
-  for (let i = 0; i < 32 && pid > 1; i++) {
-    const p = lookup(pid)
-    if (!p) return undefined
-    if (basename(p.comm) === 'claude') return pid
-    pid = p.ppid
-  }
-  return undefined
-}
-
-/** A message this bot posted asked something: it carried buttons, or ends in a question. */
-export function asksQuestion(m: TextLike): boolean {
-  const hasButtons = (m.reply_markup?.inline_keyboard?.length ?? 0) > 0
-  const text = (m.text ?? m.caption ?? '').trimEnd()
-  return hasButtons || text.endsWith('?')
-}
-
-export type ReplyMsg = { message_id: number; from?: FromLike; reply_to_message?: TextLike & { message_id: number; from?: FromLike } }
-
-/** Monty's typed reply to a question this bot posted, or null. */
-export function replyCandidate(a: {
-  msg: ReplyMsg | undefined
-  chat_id: string
-  content: string
-  meta: Record<string, string>
-  botId: number | undefined
-  allowFrom: string[]
-}): Candidate | null {
-  const { msg, botId } = a
-  if (botId === undefined || !msg?.from || msg.from.is_bot) return null
-  if (!a.allowFrom.includes(String(msg.from.id))) return null
-  const q = msg.reply_to_message
-  if (!q || !q.from || Number(q.from.id) !== botId) return null
-  if (!asksQuestion(q)) return null
+export function secondCopy(a: Answer & { came: number }): ChannelEvent {
+  const came = localClock(a.came)
   return {
-    key: `reply:${a.chat_id}:${msg.message_id}`,
-    kind: 'reply',
-    chat_id: a.chat_id,
-    message_id: String(msg.message_id),
-    answers_message_id: String(q.message_id),
-    content: a.content,
-    meta: a.meta,
-  }
-}
-
-/** Monty's tap on a button this bot posted, or null. */
-export function tapCandidate(a: {
-  callback_query_id: string
-  sender_id: string
-  message: { message_id: number; from?: FromLike } | undefined
-  chat_id: string
-  content: string
-  meta: Record<string, string>
-  botId: number | undefined
-  allowFrom: string[]
-}): Candidate | null {
-  if (!a.allowFrom.includes(a.sender_id)) return null
-  const m = a.message
-  if (!m || a.botId === undefined || !m.from || Number(m.from.id) !== a.botId) return null
-  return {
-    key: `tap:${a.callback_query_id}`,
-    kind: 'tap',
-    chat_id: a.chat_id,
-    answers_message_id: String(m.message_id),
-    content: a.content,
-    meta: a.meta,
-  }
-}
-
-/** What the session is handed the second time. The body opens by saying so. */
-export function redelivery(e: Pick<Entry, 'content' | 'meta' | 'arrivedLocal' | 'answers_message_id'>): Redelivery {
-  return {
-    content: `You were working when this came at ${e.arrivedLocal}. If you have already acted on it, do nothing.\n\n${e.content}`,
-    meta: { ...e.meta, second_copy: 'true', arrived_local: e.arrivedLocal, answers_message_id: e.answers_message_id },
+    content: `You were working when this came at ${came}. If you have already acted on it, do nothing.\n\n${a.event.content}`,
+    meta: { ...a.event.meta, second_copy: 'true', first_came: came, answers_message_id: a.answers },
   }
 }
 
 export class MidTaskRedelivery {
-  private entries: Entry[] = []
-  private readonly turnDir: string
+  private entries: Entry[]
   private readonly now: () => number
-  private readonly turn: (pid: number) => TurnState | null
-  private readonly stderr: (line: string) => void
+  private readonly turnDir: string
 
   constructor(private readonly d: Deps) {
-    this.turnDir = d.turnDir ?? DEFAULT_TURN_DIR
-    this.now = d.now ?? (() => Date.now())
-    this.turn = d.turnState ?? ((pid: number) => readTurnFile(this.turnDir, pid))
-    this.stderr = d.stderr ?? ((s: string) => { process.stderr.write(s) })
+    this.now = d.now ?? Date.now
+    this.turnDir = d.turnDir ?? TURN_DIR
     this.entries = this.load()
+  }
+
+  /** An answer of his is about to go to the session. Never throws. */
+  came(a: Answer): void {
+    try {
+      if (this.entries.some(e => e.key === a.key)) return
+      if (this.d.session === undefined) return this.log(a, 'unknown', 'no', 'cannot tell: no claude session found above this bridge')
+      if (!readTurn(this.turnDir, this.d.session)) return this.log(a, 'unknown', 'no', 'cannot tell: the session has no turn record')
+      this.entries.push({ ...a, session: this.d.session, came: this.now() })
+      this.save()
+    } catch (err) { this.say(`could not be kept: ${err}`) }
+  }
+
+  /**
+   * The agent sent a reply, or edited a post, and Telegram took it. `began` is
+   * when it called the tool: one begun before the answer came does not deal with it.
+   */
+  sent(p: { chat_id: string; reply_to?: string; edited?: string; began: number }): void {
     let changed = false
     for (const e of this.entries) {
-      if (e.status === 'pending' && e.claudePid !== d.claudePid) {
-        e.status = 'expired'
-        e.reason = 'the session ended before it went idle'
-        e.updatedAt = this.now()
-        this.log(e, 'no', 'the session ended before it went idle')
+      if (e.settled !== undefined || e.answered || e.chat_id !== p.chat_id || p.began < e.came) continue
+      if (p.edited === e.answers || (p.reply_to !== undefined && (p.reply_to === e.message_id || p.reply_to === e.answers))) {
+        e.answered = true
         changed = true
       }
     }
     if (changed) this.save()
   }
 
-  /** A copy of the entries, for tests and inspection. */
-  snapshot(): Entry[] {
-    return this.entries.map(e => ({ ...e }))
-  }
-
-  /**
-   * A candidate has arrived. Its turn state is read here, before the
-   * notification goes to the session, so the session's own response to the
-   * notification cannot change what this reads.
-   */
-  arrival(c: Candidate): void {
-    const msg = c.message_id ?? c.answers_message_id
-    const head = `msg=${msg} key=${c.key} kind=${c.kind} answers=${c.answers_message_id}`
-    const sw = readSwitch(this.d.stateDir) ? 'on' : 'off'
-    if (this.entries.some(e => e.key === c.key)) {
-      this.logLine(`${head} arrived=unknown again=no why="already seen; duplicate update"`)
-      return
-    }
-    if (this.d.claudePid === undefined) {
-      this.logLine(`${head} arrived=unknown again=no why="cannot find the claude session; not tracked"`)
-      return
-    }
-    const t = this.turn(this.d.claudePid)
-    if (!t) {
-      this.logLine(`${head} arrived=unknown again=no why="turn state unreadable; not tracked"`)
-      return
-    }
-    if (t.state === 'idle') {
-      this.logLine(`${head} arrived=idle again=no why="session was idle"`)
-      return
-    }
-    const now = this.now()
-    this.entries.push({
-      ...c,
-      claudePid: this.d.claudePid,
-      arrivedAt: now,
-      arrivedLocal: localClock(now),
-      status: 'pending',
-      reason: 'arrived while working',
-      updatedAt: now,
-    })
-    this.save()
-    this.logLine(`${head} arrived=working again=pending why="once at idle" switch=${sw}`)
-  }
-
-  /** The bot sent something to a chat. A reply to the question, or an edit of it, is an answer. */
-  outbound(o: { chat_id: string; reply_to?: string; edit_of?: string }): void {
-    for (const e of this.entries) {
-      if (e.status !== 'pending' || e.chat_id !== o.chat_id) continue
-      const replied = o.reply_to !== undefined && (o.reply_to === e.answers_message_id || o.reply_to === e.message_id)
-      const edited = o.edit_of !== undefined && o.edit_of === e.answers_message_id
-      if (replied || edited) this.finish(e, 'answered', 'the agent answered in the topic after it came')
-    }
-  }
-
-  /** Called on a timer. Delivers each pending copy once, when its session has gone idle after its arrival. */
+  /** On a timer: settles what the session's turn record now decides, and sends at most one copy. */
   poll(): void {
-    if (this.d.claudePid === undefined) return
-    for (const e of this.entries) {
-      if (e.status !== 'pending') continue
-      const t = this.turn(e.claudePid)
-      if (!t || t.state !== 'idle' || t.at <= e.arrivedAt) continue
-      if (!readSwitch(this.d.stateDir)) {
-        this.finish(e, 'skipped', 'the switch is off; would have been delivered again')
-        continue
+    const waiting = this.entries.filter(e => e.settled === undefined)
+    if (waiting.length === 0) return
+    const turn = this.d.session === undefined ? undefined : readTurn(this.turnDir, this.d.session)
+    // A copy sent since the session went idle has opened, or is opening, a turn.
+    let free = turn?.state === 'idle' && !this.entries.some(e => e.delivered && e.settled! >= turn.at)
+    for (const e of waiting) {
+      const mine = e.session === this.d.session
+      if (mine && !e.mid && turn?.mid.includes(`${e.event.meta.message_id}|${e.event.meta.ts}`)) {
+        e.mid = true
+        this.save()
       }
-      this.finish(e, 'delivered', 'delivered again once at idle')
-      try {
-        this.d.deliver(redelivery(e))
-      } catch (err) {
-        this.logLine(`msg=${e.message_id ?? e.answers_message_id} key=${e.key} deliver failed: ${err}`)
+      const arrived = e.mid ? 'working' : 'unknown'
+      if (!mine) this.settle(e, arrived, 'no', 'its session ended first')
+      else if (this.now() - e.came > WAIT_MAX_MS) this.settle(e, arrived, 'no', 'the session was not seen to go idle in 12 hours')
+      else if (turn?.state !== 'idle' || turn.at <= e.came) continue
+      else if (!e.mid) this.settle(e, 'idle', 'no', 'it opened a turn of its own')
+      else if (e.answered) this.settle(e, 'working', 'no', 'the agent has answered it')
+      else if (!switchedOn(this.d.stateDir)) this.settle(e, 'working', 'no', 'the switch is off; it would have been')
+      else if (free) {
+        free = false
+        e.delivered = true
+        if (!this.settle(e, 'working', 'yes', 'the session went idle')) continue
+        this.d.deliver(secondCopy(e)).catch(err => this.say(`the second copy of ${e.key} failed: ${err}`))
       }
     }
   }
 
-  private finish(e: Entry, status: Status, reason: string): void {
-    e.status = status
-    e.reason = reason
-    e.updatedAt = this.now()
-    // Saved before any copy is sent: a restart after this line cannot send it again.
-    this.save()
-    const again = status === 'delivered' ? 'yes' : 'no'
-    const would = status === 'skipped' ? ' would=yes' : ''
-    this.log(e, again, `${reason}`, would)
+  /** Settles one for good and writes its line. False when that could not be saved: then nothing may be sent. */
+  private settle(e: Entry, arrived: string, again: 'yes' | 'no', why: string): boolean {
+    e.settled = this.now()
+    const saved = this.save()
+    this.log(e, arrived, saved ? again : 'no', saved ? why : 'its record could not be saved')
+    return saved
   }
 
-  private log(e: Entry, again: string, why: string, extra = ''): void {
-    const msg = e.message_id ?? e.answers_message_id
-    this.logLine(`msg=${msg} key=${e.key} kind=${e.kind} answers=${e.answers_message_id} arrived=working again=${again}${extra} why="${why}"`)
+  private log(a: Answer, arrived: string, again: string, why: string): void {
+    const line = `${new Date(this.now()).toISOString()} message=${a.message_id ?? a.answers} ${a.message_id ? 'reply' : 'tap'} answers=${a.answers} arrived=${arrived} again=${again} why="${why}"\n`
+    try { appendFileSync(join(this.d.stateDir, LOG_FILE), line, { mode: 0o600 }) } catch (err) { this.say(`log not written: ${err}`) }
   }
 
-  private logLine(fields: string): void {
-    const line = `${new Date(this.now()).toISOString()} mid-task-redelivery ${fields}\n`
-    try { this.stderr(line) } catch { /* a log that cannot print is not a reason to stop */ }
-    try {
-      mkdirSync(this.d.stateDir, { recursive: true, mode: 0o700 })
-      appendFileSync(join(this.d.stateDir, LOG_FILE), line)
-    } catch { /* same */ }
+  private say(what: string): void {
+    (this.d.stderr ?? (s => { process.stderr.write(s) }))(`telegram channel: mid-task redelivery: ${what}\n`)
   }
 
   private load(): Entry[] {
     try {
-      const j = JSON.parse(readFileSync(join(this.d.stateDir, STATE_FILE), 'utf8'))
-      if (j?.v === 1 && Array.isArray(j.entries)) return j.entries as Entry[]
+      const read = JSON.parse(readFileSync(join(this.d.stateDir, STATE_FILE), 'utf8'))
+      if (!Array.isArray(read)) throw new Error('not a list')
+      return read
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.logLine(`state unreadable, starting empty: ${err}`)
-      }
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.say(`record unreadable, starting empty: ${err}`)
+      return []
     }
-    return []
   }
 
-  private save(): void {
-    const pending = this.entries.filter(e => e.status === 'pending')
-    const done = this.entries
-      .filter(e => e.status !== 'pending')
-      .sort((a, b) => a.updatedAt - b.updatedAt)
-      .slice(-TERMINAL_KEEP)
-    const keep = new Set<Entry>([...pending, ...done])
-    this.entries = this.entries.filter(e => keep.has(e))
+  private save(): boolean {
+    const settled = this.entries.filter(e => e.settled !== undefined)
+    const drop = new Set(settled.slice(0, Math.max(0, settled.length - SETTLED_KEEP)))
+    this.entries = this.entries.filter(e => !drop.has(e))
     const file = join(this.d.stateDir, STATE_FILE)
     try {
-      mkdirSync(this.d.stateDir, { recursive: true, mode: 0o700 })
-      const tmp = `${file}.tmp`
-      writeFileSync(tmp, JSON.stringify({ v: 1, entries: this.entries }, null, 2) + '\n', { mode: 0o600 })
-      renameSync(tmp, file)
+      writeFileSync(`${file}.tmp`, JSON.stringify(this.entries) + '\n', { mode: 0o600 })
+      renameSync(`${file}.tmp`, file)
+      return true
     } catch (err) {
-      this.logLine(`state not saved: ${err}`)
+      this.say(`record not saved: ${err}`)
+      return false
     }
   }
 }
