@@ -65,7 +65,7 @@ import { sweepSettled, readWaitsOnMonty, resolveZone, fileSettleStore, readPostL
 import { markTapped, frozenToast, isFrozen, splitSeparate, outboundKeyboard, type Markup } from './button-state.ts'
 import { keyboardNow, SentKeyboards, MessageTurns } from './keyboard-now.ts'
 import { checkReply, OwnPosts, recentPostsReader, signalReader, welcomeReader, type CheckDeps } from './one-answer.ts'
-import { BECAUSE, checkQuestion, fileAskQueue, QUEUE_SWEEP_MS, STOPPED_MAX, sweepAskQueue, type QuestionDeps } from './question-line.ts'
+import { BECAUSE, CHANGEABLE, checkQuestion, fileAskQueue, QUEUE_SWEEP_MS, STOPPED_MAX, sweepAskQueue, type QuestionDeps } from './question-line.ts'
 import { checkWorkHome, HeldWork, workHomesPath, workHomesReader, type WorkDeps } from './work-home.ts'
 import { replyNotes, topicPostsReader, type NoteDeps } from './post-notes.ts'
 import { nameFor, type NameDeps } from './names-first.ts'
@@ -537,7 +537,7 @@ const mcp = new Server(
       '',
       'After Monty taps a button, the bridge edits that message\'s keyboard: the chosen button becomes "✓ <label>" and the others are removed, so the choice is frozen and stays visible. A button that opens or shows something is marked the same way and the other buttons stay. When one message asks two or more independent questions, one per row, pass rows_are_separate_questions: true on reply, so a tap freezes only its own row. You still receive the callback_query event. If he changes his mind, that is a new message with new buttons; do not expect a second tap on the old one.',
       '',
-      'pin_message pins ONE message: your own one-line question to Monty, in the topic where the work is, and only a question that is his call (money, his name, something hard to undo, his taste). One pin per topic at a time. Whoever pins, unpins: the bridge unpins it when he replies to that message, taps one of its buttons or puts a 👍 on it; if he answers any other way, call unpin_message yourself. The one exception is the day\'s list in the Today topic: its owner pins it with list: true, nothing he does to it releases it, and pinning the next one takes it down. list_pins shows the pins this bot holds, including after a restart. A pin unanswered for 24 hours is filed with Page.',
+      'pin_message pins ONE message: your own one-line question to Monty, in the topic where the work is, and only a question that is his call (money, his name, something hard to undo). One pin per topic at a time. Whoever pins, unpins: the bridge unpins it when he replies to that message, taps one of its buttons or puts a 👍 on it; if he answers any other way, call unpin_message yourself. The one exception is the day\'s list in the Today topic: its owner pins it with list: true, nothing he does to it releases it, and pinning the next one takes it down. list_pins shows the pins this bot holds, including after a restart. A pin unanswered for 24 hours is filed with Page.',
       '',
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
       '',
@@ -668,7 +668,7 @@ const STOPPED_SCHEMA = {
   type: 'object',
   properties: {
     act: { type: 'string', description: 'The one step that is stopped, in plain words he reads' },
-    because: { type: 'array', items: { type: 'string', enum: Object.keys(BECAUSE) }, description: 'Why it is his call: one or two' },
+    because: { type: 'array', items: { type: 'string', enum: Object.keys(BECAUSE) }, description: `Why it is his call: one or two. ${CHANGEABLE}.` },
     his_words: { type: 'string', description: 'What he already said about it: the t.me/c link to HIS message (checked), a WIP or Memex commit ("WIP 1a2b3c4"), or "searched: <where you looked>". Not shown to him.' },
     also_waiting: { type: 'string', description: 'Anyone else waiting on his answer. Shown.' },
     document: { type: 'string', description: 'The path, when the question is about a document. Not shown.' },

@@ -59,17 +59,25 @@ export const STORE_TIMEOUT_MS = 10_000
 export const QUEUE_SWEEP_MS = 5 * 60 * 1000
 export const QUEUE_FOR_MS = 24 * 60 * 60 * 1000
 
-/** Each reason a question stops on him, and how it is said to him. promise-store (BECAUSE) keeps the same names. */
+/**
+ * Each reason a question stops on him, and how it is said to him. promise-store (BECAUSE) keeps the same names.
+ *
+ * HIS TASTE IS NOT ONE (2027-01-02). Two questions stopped on it alone in two
+ * days, and both could have gone on. Monty, of the first: "next time you should have gone with your
+ * choice and built it then shown me the alternative" (FLEET 39 msg 14496), and
+ * msg 14498. A choice of taste that can't be changed is "hard to undo".
+ */
 export const BECAUSE = {
   'money': "it's your money",
   'his name': 'it goes out in your name',
   'hard to undo': "it's hard to undo",
-  'his taste': "it's a matter of your taste",
   'a fact or act only he has': 'only you can say it or do it',
   'a permission check': 'it needs your permission',
   'he asked to be asked': 'you asked me to ask',
 } as const
 export type Because = keyof typeof BECAUSE
+/** What an agent is told where it picks a reason, and when it gives his taste as one. */
+export const CHANGEABLE = 'A choice that can be changed later is not his to make first, his taste included: choose, give it as doing, and show him the alternative'
 
 export type Stopped = { act: string; because: Because[]; his_words: string; also_waiting?: string; document?: string; recommendation?: string }
 export type Choice = { nothing_waits?: true; doing?: string; stopped?: Stopped[] }
@@ -146,7 +154,7 @@ function readStopped(v: unknown): { ok: true; row: Stopped } | { ok: false; why:
   const given = (Array.isArray(v.because) ? v.because : typeof v.because === 'string' ? v.because.split(',') : []).map(words).filter(Boolean)
   const because = [...new Set(given.map(b => b.toLowerCase()))]
   const bad = because.find(b => !Object.hasOwn(BECAUSE, b))
-  if (bad !== undefined) return { ok: false, why: `"${bad}" is not a reason a question stops on him.` }
+  if (bad !== undefined) return { ok: false, why: `"${bad}" is not a reason a question stops on him.${bad === 'his taste' ? ` ${CHANGEABLE}.` : ''}` }
   if (because.length === 0 || because.length > BECAUSE_MAX) return { ok: false, why: `stopped needs because, one or ${BECAUSE_MAX} reasons.` }
   const his_words = typeof v.his_words === 'string' ? v.his_words.trim() : ''
   if (!his_words) return { ok: false, why: 'stopped needs his_words: what he already said about it, or "searched: <where>".' }

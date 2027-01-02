@@ -12,7 +12,7 @@
  *
  *   - a bot pins only a message it sent itself, and only a question on one
  *     line. Whether the question is his call (money, his name, something hard
- *     to undo, his taste) is the agent's to judge; nothing here can.
+ *     to undo) is the agent's to judge; nothing here can.
  *   - one pin per bot per topic at a time.
  *   - the bridge releases the pin when he answers it: a reply to the pinned
  *     message, a tap on one of its buttons, or a thumbs-up on it. An answer

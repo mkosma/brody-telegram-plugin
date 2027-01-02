@@ -161,7 +161,9 @@ test('question, refused: nothing_waits with another, an unknown one, an empty on
     [{ stopped: { ...STOP, act: '' } }, 'needs act'],
     [{ stopped: { ...STOP, because: ['he is busy'] } }, '"he is busy" is not a reason'],
     [{ stopped: { ...STOP, because: [] } }, 'needs because'],
-    [{ stopped: { ...STOP, because: ['money', 'his name', 'his taste'] } }, 'needs because'],
+    [{ stopped: { ...STOP, because: ['money', 'his name', 'hard to undo'] } }, 'needs because'],
+    [{ stopped: { ...STOP, because: ['his taste'] } }, '"his taste" is not a reason a question stops on him. A choice that can be changed later is not his to make first'],
+    [{ stopped: { ...STOP, because: ['his taste', 'money'] } }, '"his taste" is not a reason'],
     [{ stopped: { ...STOP, his_words: '' } }, 'needs his_words'],
     [{ stopped: { ...STOP, who: 'Karl' } }, 'no "who"'],
   ]
@@ -407,9 +409,9 @@ test.skipIf(!hasStore)('question, the real promise-store on a throwaway database
   const post = { ...POST, stopped: [{ ...stopped, because: ['his name', 'money'] } as Stopped] }
   expect(await recordWaits(r.deps, post)).toEqual({ ok: true, rows: [{ id: w.id, updated: false }] })
   // Asked again, in reply to it.
-  expect(await recordWaits(r.deps, { ...post, message_id: 13300, reply_to: 13200, stopped: [{ act: 'the shorter letter', because: ['his taste'], his_words: 'searched: the log' }] })).toEqual({ ok: true, rows: [{ id: w.id, updated: true }] })
+  expect(await recordWaits(r.deps, { ...post, message_id: 13300, reply_to: 13200, stopped: [{ act: 'the shorter letter', because: ['hard to undo'], his_words: 'searched: the log' }] })).toEqual({ ok: true, rows: [{ id: w.id, updated: true }] })
   const now = await s.waits()
-  expect(now.map(x => [x.id, x.act, x.because, x.his_words, x.link])).toEqual([[w.id, 'the shorter letter', 'his taste', 'searched: the log', 'https://t.me/c/4286764447/9647/13300']])
+  expect(now.map(x => [x.id, x.act, x.because, x.his_words, x.link])).toEqual([[w.id, 'the shorter letter', 'hard to undo', 'searched: the log', 'https://t.me/c/4286764447/9647/13300']])
 }, 60_000)
 
 test.skipIf(!hasStore)('question, the real promise-store: every reason is one it takes, and a link that is not his is refused before the post', async () => {
